@@ -24,7 +24,11 @@ Patching one problem exposed the next, so the work moves here in ordered layers.
 
 ## Status
 
-Early. No source code has been moved yet. A part of the original repository moves here only when it is being fixed or redesigned, and only after it passes review. Until then the original repository remains the working source. Nothing here is ready to use yet.
+Early. A part of the original repository moves here only when it is being fixed or redesigned, and only after it passes review. Until then the original repository remains the working source. Nothing here is ready to use yet.
+
+Moved so far:
+
+- `src/guard` (command and path guards), imported from the original repository at commit `ef588ab2`. 176 unit tests pass. The file-lock and token-budget guards are not included yet: they depend on the `flock_v1` module and come over together with it.
 
 ## License
 
