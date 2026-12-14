@@ -30,8 +30,10 @@ mod host;
 mod key_paths;
 mod mcp_targets;
 mod tool_paths;
+pub mod lock;
 mod portable;
 mod self_mod;
+mod token_budget;
 
 use clap::Subcommand;
 use host::Host;
@@ -54,6 +56,14 @@ pub enum GuardAction {
         /// read from and how the deny is written.
         #[arg(long, value_enum, default_value_t = Host::Claude)]
         host: Host,
+    },
+    /// PreToolUse(.*) — token budget tracking + loop circuit breaker. Rust port
+    /// of core/hooks/token-budget-guard.sh — same state files
+    /// (token-budget.json / circuit-state.json), no Node.js spawn per check.
+    TokenBudget {
+        /// Tool name for this call (defaults to $CLAUDE_TOOL_NAME)
+        #[arg(long)]
+        tool: Option<String>,
     },
     /// PreToolUse(Bash) — block by CONSEQUENCE, not command name. Measures how
     /// many real files a write/delete-class command would hit (rm, find
@@ -78,14 +88,40 @@ pub enum GuardAction {
     /// already happened by PostToolUse) — surfaces additionalContext only,
     /// same non-blocking shape as infra-review-reminder.sh.
     EntryPointCheck,
+    /// Run a command with flock-v1 held for its entire lifetime. After lock
+    /// acquisition the command replaces yana-rt, preserving argv, cwd,
+    /// environment, signals, and the target's own exit behavior.
+    LockWith {
+        /// Resource identifier the lock name is derived from — usually the
+        /// target file path the wrapped command reads/writes
+        #[arg(long)]
+        resource: String,
+        /// Seconds to wait for the lock to become free before failing
+        #[arg(long, default_value = "30")]
+        timeout: u64,
+        #[arg(trailing_var_arg = true, required = true)]
+        command: Vec<String>,
+    },
+    /// Print the canonical flock-v1 identity and derived lock path.
+    LockIdentity {
+        #[arg(long)]
+        resource: String,
+    },
 }
 
 pub fn dispatch(action: GuardAction) {
     let code = match action {
         GuardAction::Destructive { host } => cmd_destructive(host),
+        GuardAction::TokenBudget { tool } => token_budget::cmd_token_budget(tool),
         GuardAction::BlastRadius => blast_radius::cmd_blast_radius(),
         GuardAction::SelfMod => self_mod::cmd_self_mod(),
         GuardAction::EntryPointCheck => entry_point_check::cmd_entry_point_check(),
+        GuardAction::LockWith {
+            resource,
+            timeout,
+            command,
+        } => lock::cmd_lock_with(&resource, timeout, &command),
+        GuardAction::LockIdentity { resource } => lock::cmd_lock_identity(&resource),
     };
     std::process::exit(code);
 }
@@ -94,8 +130,6 @@ pub fn dispatch(action: GuardAction) {
 // guard destructive
 // ─────────────────────────────────────────────────────────────────────────────
 
-// Kept for the token-budget guard, which comes back together with flock-v1.
-#[allow(dead_code)]
 #[derive(Deserialize, Default)]
 struct HookEvent {
     #[serde(default)]
@@ -234,7 +268,6 @@ fn collect_command_like_strings_at(v: &serde_json::Value, out: &mut Vec<String>,
     }
 }
 
-#[allow(dead_code)] // used by the token-budget guard, which comes back with flock-v1
 fn deny_json(reason: &str) -> i32 {
     Host::Claude.deny(reason)
 }

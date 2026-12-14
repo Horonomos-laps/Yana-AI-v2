@@ -28,7 +28,7 @@ Early. A part of the original repository moves here only when it is being fixed 
 
 Moved so far:
 
-- `src/guard` (command and path guards), imported from the original repository at commit `ef588ab2`. 176 unit tests pass. The file-lock and token-budget guards are not included yet: they depend on the `flock_v1` module and come over together with it.
+- `src/guard` (command and path guards) and `src/flock_v1` (the file-lock primitive the lock and token-budget guards use), imported from the original repository at commit `ef588ab2`. 184 unit tests pass.
 
 ## License
 
