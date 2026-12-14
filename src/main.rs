@@ -3,8 +3,8 @@
 
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
-use yana_guard::audit;
 use yana_guard::guard::{dispatch, GuardAction};
+use yana_guard::{audit, install};
 
 #[derive(Parser)]
 #[command(
@@ -29,6 +29,30 @@ enum Action {
         #[arg(long)]
         log: Option<PathBuf>,
     },
+    /// Register the default hooks in a project's .claude/settings.json.
+    Install {
+        /// Project folder (default: the current directory)
+        #[arg(long)]
+        project: Option<PathBuf>,
+        /// The yana-guard binary the hooks should run (default: this one)
+        #[arg(long)]
+        binary: Option<PathBuf>,
+        /// Print the hooks that would be written and change nothing
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Remove the hooks that install added. Hooks you wrote yourself are left alone.
+    Uninstall {
+        #[arg(long)]
+        project: Option<PathBuf>,
+    },
+    /// Show whether each default hook is registered.
+    Status {
+        #[arg(long)]
+        project: Option<PathBuf>,
+        #[arg(long)]
+        binary: Option<PathBuf>,
+    },
 }
 
 fn main() {
@@ -36,5 +60,14 @@ fn main() {
         Action::Guard(action) => dispatch(action),
         Action::AuditLog => std::process::exit(audit::cmd_audit_log()),
         Action::AuditVerify { log } => std::process::exit(audit::cmd_audit_verify(log)),
+        Action::Install {
+            project,
+            binary,
+            dry_run,
+        } => std::process::exit(install::cmd_install(project, binary, dry_run)),
+        Action::Uninstall { project } => std::process::exit(install::cmd_uninstall(project)),
+        Action::Status { project, binary } => {
+            std::process::exit(install::cmd_status(project, binary))
+        }
     }
 }

@@ -14,14 +14,13 @@ use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const GENESIS_SEED: &str = "YANA_GENESIS";
 const INPUT_MAX_CHARS: usize = 300;
 const REDACTED: &str = "[REDACTED]";
 // Same ceiling the shell hook used (50 tries x 20 ms): past it the entry is written unlocked.
 const LOCK_WAIT: Duration = Duration::from_secs(1);
-const LOCK_POLL: Duration = Duration::from_millis(20);
 const SECRET_WORDS: &str = r"(?i)(SECRET|TOKEN|PASSWORD|API_KEY|PRIVATE_KEY|BEARER)";
 const SECRET_FILES: &str = r"\.(env|pem|key|secret|cred)";
 
@@ -108,27 +107,6 @@ fn last_hash(log: &Path) -> String {
         .unwrap_or_else(genesis_hash)
 }
 
-#[cfg(unix)]
-fn lock_exclusive(file: &fs::File) -> bool {
-    use std::os::unix::io::AsRawFd;
-    let start = Instant::now();
-    loop {
-        // SAFETY: the descriptor belongs to `file`, which outlives this call.
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-            return true;
-        }
-        if start.elapsed() >= LOCK_WAIT {
-            return false;
-        }
-        std::thread::sleep(LOCK_POLL);
-    }
-}
-
-#[cfg(not(unix))]
-fn lock_exclusive(_file: &fs::File) -> bool {
-    false
-}
-
 /// Add one entry to the log. Takes a lock on `<log>.lock` so that parallel tool calls
 /// cannot read the same previous hash; if the lock is not won within a second the entry
 /// is still written and marked `degraded`.
@@ -143,7 +121,7 @@ pub fn append(log: &Path, new: &NewEntry) -> Result<Entry> {
         .truncate(false)
         .open(&lock_path)
         .with_context(|| format!("opening {}", lock_path.display()))?;
-    let held = lock_exclusive(&lock_file);
+    let held = crate::filelock::lock_exclusive(&lock_file, LOCK_WAIT);
     let prev = last_hash(log);
     let mut entry = Entry {
         ts: chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
