@@ -30,6 +30,22 @@ Moved so far:
 
 - `src/guard` (command and path guards) and `src/flock_v1` (the file-lock primitive the lock and token-budget guards use), imported from the original repository at commit `ef588ab2`. 184 unit tests pass.
 
+## Try the guard as a hook
+
+Build from source (`cargo build --release`), then register it in a project's `.claude/settings.json`:
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      { "matcher": "Bash", "hooks": [{ "type": "command", "command": "/path/to/yana-guard destructive" }] }
+    ]
+  }
+}
+```
+
+The guard reads the tool call from stdin and exits with code 2 to block. Subcommands: `destructive`, `blast-radius`, `self-mod`, `entry-point-check`, `token-budget`, `lock-with`, `lock-identity`.
+
 ## License
 
 Apache License 2.0. See [LICENSE](LICENSE).
