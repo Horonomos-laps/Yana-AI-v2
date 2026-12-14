@@ -34,6 +34,12 @@ Moved so far:
 
 CI runs format, clippy and the tests on Linux and macOS. Windows is not tested.
 
+Tried in a real Claude Code session (version 2.1.346, 2026-12-14), with the project settings only (`claude -p ... --setting-sources project`) and a throwaway folder as the target:
+
+- Without the hooks, asking Claude to run `rm -rf ./victim` deleted the folder.
+- After `yana-guard install`, the same request was blocked with the guard's message and the folder was untouched.
+- An allowed command (`echo`) ran, and the audit log got one entry that verified.
+
 ## Use it in a project
 
 Build from source (`cargo build --release`), then, from your project folder:
