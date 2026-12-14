@@ -46,6 +46,14 @@ Build from source (`cargo build --release`), then register it in a project's `.c
 
 The guard reads the tool call from stdin and exits with code 2 to block. Subcommands: `destructive`, `blast-radius`, `self-mod`, `entry-point-check`, `token-budget`, `lock-with`, `lock-identity`.
 
+## Audit log
+
+`yana-guard audit-log` is a `PostToolUse` hook that appends each tool call to `.claude/state/audit-chain.log`. Every line carries the hash of the line before it, so editing or deleting any line breaks the chain. It never blocks a tool call. Secrets in the input are replaced by `[REDACTED]`.
+
+`yana-guard audit-verify [--log FILE]` checks the chain: exit 0 intact, 1 broken (it names the first bad line), 2 log missing or unreadable.
+
+The format is the one the original Yana AI shell hook wrote. A log written by either side verifies with the other.
+
 ## License
 
 Apache License 2.0. See [LICENSE](LICENSE).
