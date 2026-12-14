@@ -44,7 +44,10 @@ fn read_tool_name_from_stdin() -> Option<String> {
 }
 
 fn env_u64(key: &str, default: u64) -> u64 {
-    std::env::var(key).ok().and_then(|v| v.parse().ok()).unwrap_or(default)
+    std::env::var(key)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
 }
 
 enum CircuitStatus {
@@ -111,9 +114,7 @@ pub fn cmd_token_budget(tool: Option<String>) -> i32 {
         "key/state/token-budget.json",
         &project_root,
         std::time::Duration::from_secs(10),
-        || {
-            run_critical_section(&params)
-        },
+        || run_critical_section(&params),
     ) {
         Ok(code) => code,
         Err(lock_err) => {
@@ -136,14 +137,23 @@ struct TokenBudgetParams<'a> {
 
 fn run_critical_section(p: &TokenBudgetParams) -> i32 {
     let TokenBudgetParams {
-        tool_name, budget_path, circuit_path, max_loop_tokens,
-        max_attempts, cooldown_seconds, log_file, fast_tier_model,
+        tool_name,
+        budget_path,
+        circuit_path,
+        max_loop_tokens,
+        max_attempts,
+        cooldown_seconds,
+        log_file,
+        fast_tier_model,
     } = *p;
 
     let timestamp = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
-    let now_epoch = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+    let now_epoch = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
 
-    let mut budget = load_or_init(&budget_path, || {
+    let mut budget = load_or_init(budget_path, || {
         json!({
             "session_start": timestamp,
             "total_tokens_used": 0,
@@ -152,9 +162,9 @@ fn run_critical_section(p: &TokenBudgetParams) -> i32 {
             "fast_tier_triggered": false,
         })
     });
-    let mut circuits = load_or_init(&circuit_path, || json!({ "circuits": {} }));
+    let mut circuits = load_or_init(circuit_path, || json!({ "circuits": {} }));
 
-    let status = circuit_status_for(&circuits, &tool_name, now_epoch, cooldown_seconds);
+    let status = circuit_status_for(&circuits, tool_name, now_epoch, cooldown_seconds);
 
     // BUG FIX (2026-09-11): a half-open transition is supposed to be one
     // free probe, but `budget.loop_attempts[tool]` was never reset when
@@ -168,15 +178,21 @@ fn run_critical_section(p: &TokenBudgetParams) -> i32 {
     // counter here, before it's read, so the probe gets a real fresh
     // chance instead of inheriting the count that caused the trip.
     if matches!(status, CircuitStatus::HalfOpen) {
-        if let Some(attempts) = budget.get_mut("loop_attempts").and_then(Value::as_object_mut) {
+        if let Some(attempts) = budget
+            .get_mut("loop_attempts")
+            .and_then(Value::as_object_mut)
+        {
             attempts.insert(tool_name.to_string(), json!(0));
         }
     }
 
     if let CircuitStatus::Open(remaining) = status {
-        append_log(&log_file, &format!(
-            "[{timestamp}] CIRCUIT-OPEN tool='{tool_name}' cooldown_remaining={remaining}s"
-        ));
+        append_log(
+            log_file,
+            &format!(
+                "[{timestamp}] CIRCUIT-OPEN tool='{tool_name}' cooldown_remaining={remaining}s"
+            ),
+        );
         // BUG FIX (2026-08-09): this used to print_open_box() (a
         // human-readable ASCII box on stdout) and `return 1`. Claude Code's
         // PreToolUse hook contract only recognizes exit 2 + a
@@ -194,17 +210,20 @@ fn run_critical_section(p: &TokenBudgetParams) -> i32 {
         ));
     }
 
-    let total_tokens = budget.get("total_tokens_used").and_then(Value::as_u64).unwrap_or(0);
+    let total_tokens = budget
+        .get("total_tokens_used")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
     let loop_count = budget
         .get("loop_attempts")
-        .and_then(|v| v.get(&tool_name))
+        .and_then(|v| v.get(tool_name))
         .and_then(Value::as_u64)
         .unwrap_or(0);
 
     if loop_count >= max_attempts {
         let prev_open_count = circuits
             .get("circuits")
-            .and_then(|c| c.get(&tool_name))
+            .and_then(|c| c.get(tool_name))
             .and_then(|e| e.get("open_count"))
             .and_then(Value::as_u64)
             .unwrap_or(0);
@@ -223,13 +242,13 @@ fn run_critical_section(p: &TokenBudgetParams) -> i32 {
             "cooldown_seconds": stored_cooldown,
             "reason": format!("Loop: {tool_name} called >={max_attempts} times without success"),
         });
-        write_json(&circuit_path, &circuits);
+        write_json(circuit_path, &circuits);
 
         budget["fast_tier_triggered"] = json!(true);
         budget["fast_tier_tool"] = json!(tool_name);
-        write_json(&budget_path, &budget);
+        write_json(budget_path, &budget);
 
-        append_log(&log_file, &format!(
+        append_log(log_file, &format!(
             "[{timestamp}] CIRCUIT-TRIGGERED tool='{tool_name}' loop_count={loop_count} tokens={total_tokens}"
         ));
         // Same exit-code bug as the CircuitStatus::Open branch above: this
@@ -249,29 +268,51 @@ fn run_critical_section(p: &TokenBudgetParams) -> i32 {
     }
 
     if matches!(status, CircuitStatus::HalfOpen) {
-        if let Some(entry) = circuits.get_mut("circuits").and_then(|c| c.get_mut(&tool_name)) {
+        if let Some(entry) = circuits
+            .get_mut("circuits")
+            .and_then(|c| c.get_mut(tool_name))
+        {
             entry["state"] = json!("closed");
-            entry["closed_at"] = json!(Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
-            write_json(&circuit_path, &circuits);
+            entry["closed_at"] =
+                json!(Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+            write_json(circuit_path, &circuits);
         }
         println!("[token-budget-guard] Circuit CLOSED for {tool_name} — probe succeeded");
     }
 
     ensure_object(&mut budget, "loop_attempts");
-    let new_count = budget["loop_attempts"].get(tool_name).and_then(Value::as_u64).unwrap_or(0) + 1;
+    let new_count = budget["loop_attempts"]
+        .get(tool_name)
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+        + 1;
     budget["loop_attempts"][tool_name] = json!(new_count);
-    write_json(&budget_path, &budget);
+    write_json(budget_path, &budget);
 
-    println!("[token-budget-guard] OK — {tool_name} (attempt {} / {max_attempts})", loop_count + 1);
+    println!(
+        "[token-budget-guard] OK — {tool_name} (attempt {} / {max_attempts})",
+        loop_count + 1
+    );
     0
 }
 
-fn circuit_status_for(circuits: &Value, tool: &str, now_epoch: u64, cooldown_seconds: u64) -> CircuitStatus {
+fn circuit_status_for(
+    circuits: &Value,
+    tool: &str,
+    now_epoch: u64,
+    cooldown_seconds: u64,
+) -> CircuitStatus {
     let info = circuits.get("circuits").and_then(|c| c.get(tool));
-    let state = info.and_then(|i| i.get("state")).and_then(Value::as_str).unwrap_or("closed");
+    let state = info
+        .and_then(|i| i.get("state"))
+        .and_then(Value::as_str)
+        .unwrap_or("closed");
     match state {
         "open" => {
-            let opened_at_epoch = info.and_then(|i| i.get("opened_at_epoch")).and_then(Value::as_u64).unwrap_or(0);
+            let opened_at_epoch = info
+                .and_then(|i| i.get("opened_at_epoch"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
             let elapsed = now_epoch.saturating_sub(opened_at_epoch);
             if elapsed >= cooldown_seconds {
                 CircuitStatus::HalfOpen
@@ -328,7 +369,11 @@ fn write_json(path: &str, value: &Value) {
 
 fn append_log(log_file: &str, line: &str) {
     use std::io::Write;
-    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(log_file) {
+    if let Ok(mut f) = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_file)
+    {
         let _ = writeln!(f, "{line}");
     }
 }
@@ -346,16 +391,21 @@ mod tests {
     /// environment-dependent and orthogonal to this exit-code contract).
     #[test]
     fn circuit_open_denies_with_exit_2() {
-        let dir = std::env::temp_dir().join(format!(
-            "yana-token-budget-test-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("yana-token-budget-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let budget_path = dir.join("budget.json");
         let circuit_path = dir.join("circuit.json");
 
-        std::fs::write(&budget_path, r#"{"total_tokens_used":0,"loop_attempts":{}}"#).unwrap();
-        let now_epoch = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        std::fs::write(
+            &budget_path,
+            r#"{"total_tokens_used":0,"loop_attempts":{}}"#,
+        )
+        .unwrap();
+        let now_epoch = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
         let circuit_json = json!({
             "circuits": {
                 "Bash": { "state": "open", "opened_at_epoch": now_epoch }
@@ -376,7 +426,10 @@ mod tests {
         };
 
         let code = run_critical_section(&params);
-        assert_eq!(code, 2, "circuit-open must return exit 2 (deny), not {code}");
+        assert_eq!(
+            code, 2,
+            "circuit-open must return exit 2 (deny), not {code}"
+        );
 
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -416,7 +469,10 @@ mod tests {
         };
 
         let code = run_critical_section(&params);
-        assert_eq!(code, 2, "circuit-trigger must return exit 2 (deny), not {code}");
+        assert_eq!(
+            code, 2,
+            "circuit-trigger must return exit 2 (deny), not {code}"
+        );
 
         std::fs::remove_dir_all(&dir).ok();
     }

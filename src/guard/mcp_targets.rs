@@ -36,25 +36,83 @@ pub enum Class {
 /// Name tokens that mean the tool changes files. Words of four letters or more
 /// match inside a token (`rewrite`, `updates`); short ones must be a whole token.
 const WRITE_LONG: [&str; 37] = [
-    "write", "edit", "move", "rename", "create", "delete", "remove", "patch", "copy", "append", "update", "save",
-    "replace", "mkdir", "upload", "link", "modify", "insert", "change", "store", "export", "apply", "truncate", "touch",
-    "chmod", "chown", "install", "overwrite", "download", "extract", "unzip", "clone", "dump", "pull", "checkout",
-    "sync", "clobber",
+    "write",
+    "edit",
+    "move",
+    "rename",
+    "create",
+    "delete",
+    "remove",
+    "patch",
+    "copy",
+    "append",
+    "update",
+    "save",
+    "replace",
+    "mkdir",
+    "upload",
+    "link",
+    "modify",
+    "insert",
+    "change",
+    "store",
+    "export",
+    "apply",
+    "truncate",
+    "touch",
+    "chmod",
+    "chown",
+    "install",
+    "overwrite",
+    "download",
+    "extract",
+    "unzip",
+    "clone",
+    "dump",
+    "pull",
+    "checkout",
+    "sync",
+    "clobber",
 ];
 const WRITE_SHORT: [&str; 9] = ["put", "mv", "rm", "cp", "set", "sed", "tee", "dd", "ln"];
 const SHELL_WORDS: [&str; 22] = [
-    "shell", "bash", "zsh", "sh", "exec", "execute", "run", "command", "cmd", "terminal", "process", "spawn", "powershell",
-    "pwsh", "python", "repl", "eval", "ssh", "interact", "console", "interpreter", "invoke",
+    "shell",
+    "bash",
+    "zsh",
+    "sh",
+    "exec",
+    "execute",
+    "run",
+    "command",
+    "cmd",
+    "terminal",
+    "process",
+    "spawn",
+    "powershell",
+    "pwsh",
+    "python",
+    "repl",
+    "eval",
+    "ssh",
+    "interact",
+    "console",
+    "interpreter",
+    "invoke",
 ];
 const READ_WORDS: [&str; 16] = [
-    "read", "get", "list", "search", "find", "view", "fetch", "show", "stat", "info", "query", "describe", "tree", "head",
-    "cat", "ls",
+    "read", "get", "list", "search", "find", "view", "fetch", "show", "stat", "info", "query",
+    "describe", "tree", "head", "cat", "ls",
 ];
 
 /// Lower-case tokens of the tool's own name: split on anything that is not a
 /// letter or digit and on a lower-to-upper change (`readFile`).
 fn name_tokens(tool: &str) -> Vec<String> {
-    let rest = if tool.len() >= 5 && tool.is_char_boundary(5) && tool[..5].eq_ignore_ascii_case("mcp__") { &tool[5..] } else { tool };
+    let rest =
+        if tool.len() >= 5 && tool.is_char_boundary(5) && tool[..5].eq_ignore_ascii_case("mcp__") {
+            &tool[5..]
+        } else {
+            tool
+        };
     let own = rest.split_once("__").map_or(rest, |(_, t)| t);
     let mut tokens = Vec::new();
     let mut cur = String::new();
@@ -83,7 +141,9 @@ pub fn classify(tool: &str) -> Class {
     if has(&SHELL_WORDS) {
         return Class::Shell;
     }
-    let writes = tokens.iter().any(|t| WRITE_SHORT.contains(&t.as_str()) || WRITE_LONG.iter().any(|w| t.contains(w)));
+    let writes = tokens
+        .iter()
+        .any(|t| WRITE_SHORT.contains(&t.as_str()) || WRITE_LONG.iter().any(|w| t.contains(w)));
     if !writes && has(&READ_WORDS) {
         return Class::Skip;
     }
@@ -100,29 +160,62 @@ fn absolute_looking(s: &str) -> bool {
         || s.starts_with('\\')
         || s.starts_with('~')
         || s.to_lowercase().starts_with("file:")
-        || (b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'/' | b'\\'))
+        || (b.len() > 2
+            && b[0].is_ascii_alphabetic()
+            && b[1] == b':'
+            && matches!(b[2], b'/' | b'\\'))
 }
 
 /// A path named on a patch header line (`*** Update File: x`, `+++ b/x\t2020-01-01`, `diff --git a/x b/x`).
 fn patch_targets(line: &str, out: &mut Vec<String>) {
     let line = line.trim();
     let lower = line.to_lowercase();
-    let strip = |p: &str| -> Option<String> { lower.starts_with(p).then(|| line[p.len()..].trim().to_string()) };
+    let strip = |p: &str| -> Option<String> {
+        lower
+            .starts_with(p)
+            .then(|| line[p.len()..].trim().to_string())
+    };
     if let Some(rest) = strip("diff --git ") {
-        out.extend(rest.split_whitespace().map(|p| p.trim_matches('"').trim_start_matches("a/").trim_start_matches("b/").to_string()));
+        out.extend(rest.split_whitespace().map(|p| {
+            p.trim_matches('"')
+                .trim_start_matches("a/")
+                .trim_start_matches("b/")
+                .to_string()
+        }));
         return;
     }
-    for prefix in ["*** update file:", "*** add file:", "*** delete file:", "*** move to:", "+++ ", "--- ", "rename to ", "copy to "] {
+    for prefix in [
+        "*** update file:",
+        "*** add file:",
+        "*** delete file:",
+        "*** move to:",
+        "+++ ",
+        "--- ",
+        "rename to ",
+        "copy to ",
+    ] {
         if let Some(rest) = strip(prefix) {
             // `diff -u` appends a tab and a time stamp to the name.
-            let name = rest.split('\t').next().unwrap_or(&rest).trim().trim_matches('"').to_string();
-            out.push(name.trim_start_matches("a/").trim_start_matches("b/").to_string());
+            let name = rest
+                .split('\t')
+                .next()
+                .unwrap_or(&rest)
+                .trim()
+                .trim_matches('"')
+                .to_string();
+            out.push(
+                name.trim_start_matches("a/")
+                    .trim_start_matches("b/")
+                    .to_string(),
+            );
             out.push(name);
         }
     }
 }
 
-const SPLIT: &[char] = &['"', '\'', '`', '<', '>', '|', ';', '&', '=', ',', '(', ')', '{', '}', '[', ']', '$'];
+const SPLIT: &[char] = &[
+    '"', '\'', '`', '<', '>', '|', ';', '&', '=', ',', '(', ')', '{', '}', '[', ']', '$',
+];
 const MAX_JSON_DEPTH: usize = 4;
 
 fn from_string(s: &str, class: Class, depth: usize, out: &mut Vec<String>) {
@@ -146,7 +239,9 @@ fn from_string(s: &str, class: Class, depth: usize, out: &mut Vec<String>) {
 fn collect_into(value: &Value, class: Class, depth: usize, out: &mut Vec<String>) {
     match value {
         Value::String(s) => from_string(s, class, depth, out),
-        Value::Array(items) => items.iter().for_each(|v| collect_into(v, class, depth, out)),
+        Value::Array(items) => items
+            .iter()
+            .for_each(|v| collect_into(v, class, depth, out)),
         Value::Object(map) => {
             for (k, v) in map {
                 from_string(k, class, depth, out);

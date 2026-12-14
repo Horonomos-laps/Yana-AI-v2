@@ -28,12 +28,12 @@ mod blast_radius;
 mod entry_point_check;
 mod host;
 mod key_paths;
-mod mcp_targets;
-mod tool_paths;
 pub mod lock;
+mod mcp_targets;
 mod portable;
 mod self_mod;
 mod token_budget;
+mod tool_paths;
 
 use clap::Subcommand;
 use host::Host;

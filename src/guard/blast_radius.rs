@@ -109,15 +109,14 @@ pub fn cmd_blast_radius() -> i32 {
     // shell-words gives correct operand boundaries through quotes/escapes.
     // If it can't parse (exotic/garbled command), fail closed: an unparseable
     // command is one we cannot measure, so we don't pass it.
-    let tokens = match shell_words::split(&command) {
-        Ok(t) => t,
-        Err(_) => {
-            return deny_json(
+    let tokens =
+        match shell_words::split(&command) {
+            Ok(t) => t,
+            Err(_) => return deny_json(
                 "Blocked: blast-radius guard could not tokenize this command (unbalanced quotes \
                  or escapes). A command that can't be parsed can't be measured — rephrase it.",
-            )
-        }
-    };
+            ),
+        };
 
     // The signing key is secret to reads too, so check before write operands.
     if command_mentions_signing_key(&command) {

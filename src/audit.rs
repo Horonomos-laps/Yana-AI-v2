@@ -55,7 +55,10 @@ pub enum Verdict {
 }
 
 fn sha256_hex(text: &str) -> String {
-    Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 pub fn genesis_hash() -> String {
@@ -63,15 +66,30 @@ pub fn genesis_hash() -> String {
 }
 
 fn entry_hash(e: &Entry, prev: &str) -> String {
-    sha256_hex(&format!("{}|{}|{}|{}|{}|{}|{}", e.ts, e.hook, e.tool, e.agent, e.input, e.decision, prev))
+    sha256_hex(&format!(
+        "{}|{}|{}|{}|{}|{}|{}",
+        e.ts, e.hook, e.tool, e.agent, e.input, e.decision, prev
+    ))
 }
 
 /// Compact the tool input, cut it to 300 characters and hide it if it may hold a secret.
 pub fn mask_input(tool_input: &Value) -> String {
-    let compact: String = tool_input.to_string().chars().take(INPUT_MAX_CHARS).collect();
-    let path = tool_input.get("file_path").or_else(|| tool_input.get("path")).and_then(Value::as_str).unwrap_or("");
-    let secret_file = Regex::new(SECRET_FILES).map(|re| re.is_match(path)).unwrap_or(true);
-    let secret_text = Regex::new(SECRET_WORDS).map(|re| re.is_match(&compact)).unwrap_or(true);
+    let compact: String = tool_input
+        .to_string()
+        .chars()
+        .take(INPUT_MAX_CHARS)
+        .collect();
+    let path = tool_input
+        .get("file_path")
+        .or_else(|| tool_input.get("path"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let secret_file = Regex::new(SECRET_FILES)
+        .map(|re| re.is_match(path))
+        .unwrap_or(true);
+    let secret_text = Regex::new(SECRET_WORDS)
+        .map(|re| re.is_match(&compact))
+        .unwrap_or(true);
     if secret_file || secret_text {
         REDACTED.to_string()
     } else {
@@ -119,7 +137,11 @@ pub fn append(log: &Path, new: &NewEntry) -> Result<Entry> {
         fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     }
     let lock_path = PathBuf::from(format!("{}.lock", log.display()));
-    let lock_file = OpenOptions::new().create(true).write(true).truncate(false).open(&lock_path)
+    let lock_file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
         .with_context(|| format!("opening {}", lock_path.display()))?;
     let held = lock_exclusive(&lock_file);
     let prev = last_hash(log);
@@ -135,7 +157,11 @@ pub fn append(log: &Path, new: &NewEntry) -> Result<Entry> {
         degraded: !held,
     };
     entry.hash = entry_hash(&entry, &prev);
-    let mut file = OpenOptions::new().create(true).append(true).open(log).with_context(|| format!("opening {}", log.display()))?;
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log)
+        .with_context(|| format!("opening {}", log.display()))?;
     writeln!(file, "{}", serde_json::to_string(&entry)?)?;
     Ok(entry)
 }
@@ -146,16 +172,29 @@ pub fn verify(log: &Path) -> Result<Verdict> {
     let text = fs::read_to_string(log).with_context(|| format!("reading {}", log.display()))?;
     let mut prev = genesis_hash();
     let mut count = 0;
-    for (index, line) in text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
+    for (index, line) in text
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| !l.trim().is_empty())
+    {
         let line_no = index + 1;
         let Ok(entry) = serde_json::from_str::<Entry>(line) else {
-            return Ok(Verdict::Broken { line: line_no, reason: "not a valid entry".into() });
+            return Ok(Verdict::Broken {
+                line: line_no,
+                reason: "not a valid entry".into(),
+            });
         };
         if entry.prev_hash != prev {
-            return Ok(Verdict::Broken { line: line_no, reason: "prev_hash does not match the line before".into() });
+            return Ok(Verdict::Broken {
+                line: line_no,
+                reason: "prev_hash does not match the line before".into(),
+            });
         }
         if entry.hash != entry_hash(&entry, &entry.prev_hash) {
-            return Ok(Verdict::Broken { line: line_no, reason: "hash does not match the content".into() });
+            return Ok(Verdict::Broken {
+                line: line_no,
+                reason: "hash does not match the content".into(),
+            });
         }
         prev = entry.hash;
         count += 1;
@@ -164,7 +203,10 @@ pub fn verify(log: &Path) -> Result<Verdict> {
 }
 
 fn default_log() -> PathBuf {
-    let root = std::env::var_os("CLAUDE_PROJECT_DIR").map(PathBuf::from).or_else(|| std::env::current_dir().ok()).unwrap_or_default();
+    let root = std::env::var_os("CLAUDE_PROJECT_DIR")
+        .map(PathBuf::from)
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_default();
     root.join(".claude/state/audit-chain.log")
 }
 
@@ -175,9 +217,21 @@ pub fn cmd_audit_log() -> i32 {
         return 0;
     }
     let event: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
-    let text = |key: &str, default: &str| event.get(key).and_then(Value::as_str).unwrap_or(default).to_string();
+    let text = |key: &str, default: &str| {
+        event
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or(default)
+            .to_string()
+    };
     let input = mask_input(event.get("tool_input").unwrap_or(&Value::Null));
-    let new = NewEntry { hook: "audit-log", tool: &text("tool_name", ""), agent: &text("agent_name", "manual"), input: &input, decision: "allow" };
+    let new = NewEntry {
+        hook: "audit-log",
+        tool: &text("tool_name", ""),
+        agent: &text("agent_name", "manual"),
+        input: &input,
+        decision: "allow",
+    };
     if let Err(error) = append(&default_log(), &new) {
         eprintln!("[audit-log] could not write the entry: {error:#}");
     }

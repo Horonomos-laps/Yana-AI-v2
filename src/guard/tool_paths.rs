@@ -6,13 +6,27 @@
 //! (MCP servers). This module reads the raw tool input instead of a fixed struct.
 //! String-level check, not a sandbox: see `key_paths.rs`.
 
-use super::key_paths::{command_mentions_signing_key, command_names_key_file, search_root_reaches_key, signing_key_path_hit};
+use super::key_paths::{
+    command_mentions_signing_key, command_names_key_file, search_root_reaches_key,
+    signing_key_path_hit,
+};
 use serde_json::Value;
 
 /// Tools that read or write the file named by one of `PATH_FIELDS`.
 const FILE_TOOLS: [&str; 13] = [
-    "Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "read_file", "write_file", "edit_file",
-    "patch_file", "create_file", "overwrite_file", "str_replace_based_edit", "str_replace_editor",
+    "Read",
+    "Write",
+    "Edit",
+    "MultiEdit",
+    "NotebookEdit",
+    "read_file",
+    "write_file",
+    "edit_file",
+    "patch_file",
+    "create_file",
+    "overwrite_file",
+    "str_replace_based_edit",
+    "str_replace_editor",
 ];
 /// Names under which the tools above carry their target (`notebook_path` is NotebookEdit's).
 const PATH_FIELDS: [&str; 4] = ["path", "file_path", "target_file", "notebook_path"];
@@ -48,7 +62,9 @@ fn grep_reaches_key(input: &Value) -> bool {
     if roots.is_empty() {
         roots.push(""); // no path means the current directory
     }
-    roots.iter().any(|p| search_root_reaches_key(p) || signing_key_path_hit(p))
+    roots
+        .iter()
+        .any(|p| search_root_reaches_key(p) || signing_key_path_hit(p))
         || text(input, "glob").is_some_and(command_mentions_signing_key)
 }
 
@@ -85,10 +101,14 @@ pub fn touches_signing_key(tool: &str, input: &Value) -> bool {
         "Grep" => grep_reaches_key(input),
         // Glob lists names only, so the start directory and the pattern are what matter.
         "Glob" => {
-            text(input, "path").is_some_and(signing_key_path_hit) || text(input, "pattern").is_some_and(command_mentions_signing_key)
+            text(input, "path").is_some_and(signing_key_path_hit)
+                || text(input, "pattern").is_some_and(command_mentions_signing_key)
         }
         t if t.to_lowercase().starts_with("mcp__") => mcp_touches_key(input),
-        t if FILE_TOOLS.contains(&t) => PATH_FIELDS.iter().filter_map(|f| input.get(f)).any(|v| any_string(v, &signing_key_path_hit)),
+        t if FILE_TOOLS.contains(&t) => PATH_FIELDS
+            .iter()
+            .filter_map(|f| input.get(f))
+            .any(|v| any_string(v, &signing_key_path_hit)),
         _ => false,
     }
 }
@@ -100,7 +120,11 @@ mod tests {
     use serde_json::json;
 
     fn key() -> String {
-        signing::state_dir().unwrap().join("signing-key.hex").to_string_lossy().into_owned()
+        signing::state_dir()
+            .unwrap()
+            .join("signing-key.hex")
+            .to_string_lossy()
+            .into_owned()
     }
 
     #[test]
@@ -118,42 +142,94 @@ mod tests {
             ("patch_file", "path"),
             ("create_file", "path"),
         ] {
-            assert!(touches_signing_key(tool, &json!({ field: k })), "{tool}.{field}");
+            assert!(
+                touches_signing_key(tool, &json!({ field: k })),
+                "{tool}.{field}"
+            );
         }
     }
 
     #[test]
     fn ordinary_files_are_not_flagged() {
-        for tool in ["Read", "Write", "NotebookEdit", "Grep", "Glob", "mcp__fs__read_file"] {
-            assert!(!touches_signing_key(tool, &json!({ "file_path": "src/main.rs", "path": "src", "notebook_path": "a.ipynb" })), "{tool}");
+        for tool in [
+            "Read",
+            "Write",
+            "NotebookEdit",
+            "Grep",
+            "Glob",
+            "mcp__fs__read_file",
+        ] {
+            assert!(
+                !touches_signing_key(
+                    tool,
+                    &json!({ "file_path": "src/main.rs", "path": "src", "notebook_path": "a.ipynb" })
+                ),
+                "{tool}"
+            );
         }
-        assert!(!touches_signing_key("Write", &json!({ "file_path": "docs/x.md", "content": "see signing-key.hex in the docs" })));
+        assert!(!touches_signing_key(
+            "Write",
+            &json!({ "file_path": "docs/x.md", "content": "see signing-key.hex in the docs" })
+        ));
     }
 
     #[test]
     fn grep_from_a_directory_above_the_state_dir_reaches_the_key() {
         let dir = signing::state_dir().unwrap();
         let parent = dir.parent().unwrap().to_string_lossy().into_owned();
-        assert!(touches_signing_key("Grep", &json!({ "pattern": "[0-9a-f]{64}", "path": parent })));
-        assert!(touches_signing_key("Grep", &json!({ "pattern": "x", "path": dir.to_string_lossy() })));
-        assert!(touches_signing_key("Grep", &json!({ "pattern": "x", "path": "/" })));
-        assert!(!touches_signing_key("Grep", &json!({ "pattern": "signing-key.hex", "path": "src" })));
+        assert!(touches_signing_key(
+            "Grep",
+            &json!({ "pattern": "[0-9a-f]{64}", "path": parent })
+        ));
+        assert!(touches_signing_key(
+            "Grep",
+            &json!({ "pattern": "x", "path": dir.to_string_lossy() })
+        ));
+        assert!(touches_signing_key(
+            "Grep",
+            &json!({ "pattern": "x", "path": "/" })
+        ));
+        assert!(!touches_signing_key(
+            "Grep",
+            &json!({ "pattern": "signing-key.hex", "path": "src" })
+        ));
     }
 
     #[test]
     fn grep_and_glob_globs_that_name_the_key_are_flagged() {
-        assert!(touches_signing_key("Grep", &json!({ "pattern": "x", "path": "src", "glob": "signing-key.*" })));
-        assert!(touches_signing_key("Glob", &json!({ "pattern": "**/signing-key.hex" })));
-        assert!(!touches_signing_key("Glob", &json!({ "pattern": "src/**/*.rs" })));
+        assert!(touches_signing_key(
+            "Grep",
+            &json!({ "pattern": "x", "path": "src", "glob": "signing-key.*" })
+        ));
+        assert!(touches_signing_key(
+            "Glob",
+            &json!({ "pattern": "**/signing-key.hex" })
+        ));
+        assert!(!touches_signing_key(
+            "Glob",
+            &json!({ "pattern": "src/**/*.rs" })
+        ));
     }
 
     #[test]
     fn mcp_tools_are_checked_on_every_string_value() {
         let k = key();
-        assert!(touches_signing_key("mcp__filesystem__read_file", &json!({ "path": k })));
-        assert!(touches_signing_key("mcp__x__copy", &json!({ "from": k, "to": "/tmp/x" })));
-        assert!(touches_signing_key("mcp__x__batch", &json!({ "items": [{ "file": k }] })));
-        assert!(!touches_signing_key("mcp__x__read_file", &json!({ "path": "src/main.rs" })));
+        assert!(touches_signing_key(
+            "mcp__filesystem__read_file",
+            &json!({ "path": k })
+        ));
+        assert!(touches_signing_key(
+            "mcp__x__copy",
+            &json!({ "from": k, "to": "/tmp/x" })
+        ));
+        assert!(touches_signing_key(
+            "mcp__x__batch",
+            &json!({ "items": [{ "file": k }] })
+        ));
+        assert!(!touches_signing_key(
+            "mcp__x__read_file",
+            &json!({ "path": "src/main.rs" })
+        ));
     }
 
     #[test]
@@ -162,33 +238,60 @@ mod tests {
             "Set YANA_STATE_DIR to a dir outside the checkout",
             "The default is ~/.local/state/yana-ai/ on Linux",
         ] {
-            assert!(!touches_signing_key("mcp__github__create_pull_request", &json!({ "body": body })), "{body}");
+            assert!(
+                !touches_signing_key("mcp__github__create_pull_request", &json!({ "body": body })),
+                "{body}"
+            );
         }
         // A literal key file name is still refused, even inside prose.
-        assert!(touches_signing_key("mcp__github__add_comment", &json!({ "body": "please cat signing-key.hex" })));
+        assert!(touches_signing_key(
+            "mcp__github__add_comment",
+            &json!({ "body": "please cat signing-key.hex" })
+        ));
         // A shell-like string that names the state dir as a path is a path.
-        assert!(touches_signing_key("mcp__x__read", &json!({ "p": "~/.local/state/yana-ai/checkpoints/a.json" })));
+        assert!(touches_signing_key(
+            "mcp__x__read",
+            &json!({ "p": "~/.local/state/yana-ai/checkpoints/a.json" })
+        ));
     }
 
     #[test]
     fn grep_with_a_list_of_paths_checks_every_entry() {
         let dir = signing::state_dir().unwrap();
         let parent = dir.parent().unwrap().to_string_lossy().into_owned();
-        assert!(touches_signing_key("Grep", &json!({ "pattern": "x", "path": ["src", parent] })));
-        assert!(!touches_signing_key("Grep", &json!({ "pattern": "x", "path": ["src", "docs"] })));
+        assert!(touches_signing_key(
+            "Grep",
+            &json!({ "pattern": "x", "path": ["src", parent] })
+        ));
+        assert!(!touches_signing_key(
+            "Grep",
+            &json!({ "pattern": "x", "path": ["src", "docs"] })
+        ));
     }
 
     #[test]
     fn the_checkpoint_files_in_the_state_dir_are_covered() {
-        let cp = signing::state_dir().unwrap().join("checkpoints").join("abc.json");
-        assert!(touches_signing_key("Read", &json!({ "file_path": cp.to_string_lossy() })));
-        assert!(touches_signing_key("Write", &json!({ "file_path": cp.to_string_lossy() })));
+        let cp = signing::state_dir()
+            .unwrap()
+            .join("checkpoints")
+            .join("abc.json");
+        assert!(touches_signing_key(
+            "Read",
+            &json!({ "file_path": cp.to_string_lossy() })
+        ));
+        assert!(touches_signing_key(
+            "Write",
+            &json!({ "file_path": cp.to_string_lossy() })
+        ));
     }
 
     #[test]
     fn unrelated_tools_are_not_checked() {
         assert!(!touches_signing_key("Bash", &json!({ "command": key() })));
-        assert!(!touches_signing_key("WebFetch", &json!({ "url": "https://x/signing-key.hex" })));
+        assert!(!touches_signing_key(
+            "WebFetch",
+            &json!({ "url": "https://x/signing-key.hex" })
+        ));
     }
 
     #[test]
@@ -196,7 +299,10 @@ mod tests {
         let k = key();
         assert!(touches_signing_key("read_file", &json!({ "path": [k] })));
         assert!(touches_signing_key("Read", &json!({ "file_path": [k] })));
-        assert!(!touches_signing_key("read_file", &json!({ "path": ["src/main.rs"] })));
+        assert!(!touches_signing_key(
+            "read_file",
+            &json!({ "path": ["src/main.rs"] })
+        ));
         assert!(is_file_tool("Grep") && is_file_tool("read_file") && !is_file_tool("mcp__x__y"));
     }
 }

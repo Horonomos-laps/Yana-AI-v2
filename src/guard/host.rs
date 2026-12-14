@@ -59,8 +59,14 @@ impl Host {
             Host::Claude => (claude_shape, 2),
             Host::Codex => (claude_shape, 0),
             Host::Agy => (json!({"decision": "deny", "reason": reason}), 0),
-            Host::Cursor => (json!({"permission": "deny", "user_message": reason, "agent_message": reason}), 0),
-            Host::Gemini => (json!({"decision": "deny", "reason": reason, "systemMessage": reason}), 0),
+            Host::Cursor => (
+                json!({"permission": "deny", "user_message": reason, "agent_message": reason}),
+                0,
+            ),
+            Host::Gemini => (
+                json!({"decision": "deny", "reason": reason, "systemMessage": reason}),
+                0,
+            ),
         }
     }
 
@@ -112,7 +118,11 @@ fn parse_standard(payload: &Value) -> Option<HookCall> {
         Value::Object(fields) => optional_str(fields, "command")?,
         _ => return None,
     };
-    Some(HookCall { tool_name, commands: vec![command], args })
+    Some(HookCall {
+        tool_name,
+        commands: vec![command],
+        args,
+    })
 }
 
 fn parse_agy(payload: &Value) -> Option<HookCall> {
@@ -127,7 +137,11 @@ fn parse_agy(payload: &Value) -> Option<HookCall> {
     if tool_name == AGY_SHELL_TOOL && commands.is_empty() {
         return None;
     }
-    Some(HookCall { tool_name, commands, args })
+    Some(HookCall {
+        tool_name,
+        commands,
+        args,
+    })
 }
 
 #[cfg(test)]
