@@ -1,0 +1,31 @@
+# Yana AI v2
+
+This repository is the redesign of [Yana AI](https://github.com/Horonomos-laps/Yana-AI). It exists to produce a complete, well-ordered release of Yana AI.
+
+Yana AI is a local-first system for running, connecting and governing AI tools, with deterministic control over what they can access, change and run.
+
+## Why a new repository
+
+The original repository grew fast. A review on 2026-12-14 found what a fast start tends to leave behind:
+
+- A session loaded roughly 200k to 400k tokens of rules, skills and tool lists before any work began.
+- The same skill set was copied into every working folder.
+- Several rule files described mechanisms that were never built.
+- Valuable work sat in places that are easy to lose.
+
+Patching one problem exposed the next, so the work moves here in ordered layers. Nothing is thrown away: the original repository stays as the archive, with its full history.
+
+## What this repository will contain
+
+1. **A small core.** The runtime (`yana-rt`), the hooks that block dangerous commands, and the installer. Only parts that are tested and enforced.
+2. **Skills on demand.** A small set loaded by default. The full catalogue stays on GitHub and is fetched when needed, pinned to a commit and checked against a hash.
+3. **A tidy way of working.** One task per worktree, shared build caches, notes kept apart from code.
+4. **Profiles.** A `lite` and a `full` setup for the whole session, not only for the installer.
+
+## Status
+
+Early. No source code has been moved yet. A part of the original repository moves here only when it is being fixed or redesigned, and only after it passes review. Until then the original repository remains the working source. Nothing here is ready to use yet.
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE).
