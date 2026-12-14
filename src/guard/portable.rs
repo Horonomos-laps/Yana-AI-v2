@@ -135,9 +135,9 @@ fn strip_tok(raw: &str) -> String {
     }
     t = t.replace('\\', ""); // unescape: \X -> X (all backslashes)
     if t.len() >= 2 {
-        if t.starts_with('"') && t.ends_with('"') {
-            t = t[1..t.len() - 1].to_string();
-        } else if t.starts_with('\'') && t.ends_with('\'') {
+        let double = t.starts_with('"') && t.ends_with('"');
+        let single = t.starts_with('\'') && t.ends_with('\'');
+        if double || single {
             t = t[1..t.len() - 1].to_string();
         }
     }

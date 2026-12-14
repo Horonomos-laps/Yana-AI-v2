@@ -153,7 +153,7 @@ fn run_critical_section(p: &TokenBudgetParams) -> i32 {
         .unwrap_or_default()
         .as_secs();
 
-    let mut budget = load_or_init(&budget_path, || {
+    let mut budget = load_or_init(budget_path, || {
         json!({
             "session_start": timestamp,
             "total_tokens_used": 0,
@@ -162,9 +162,9 @@ fn run_critical_section(p: &TokenBudgetParams) -> i32 {
             "fast_tier_triggered": false,
         })
     });
-    let mut circuits = load_or_init(&circuit_path, || json!({ "circuits": {} }));
+    let mut circuits = load_or_init(circuit_path, || json!({ "circuits": {} }));
 
-    let status = circuit_status_for(&circuits, &tool_name, now_epoch, cooldown_seconds);
+    let status = circuit_status_for(&circuits, tool_name, now_epoch, cooldown_seconds);
 
     // BUG FIX (2026-09-11): a half-open transition is supposed to be one
     // free probe, but `budget.loop_attempts[tool]` was never reset when
@@ -188,7 +188,7 @@ fn run_critical_section(p: &TokenBudgetParams) -> i32 {
 
     if let CircuitStatus::Open(remaining) = status {
         append_log(
-            &log_file,
+            log_file,
             &format!(
                 "[{timestamp}] CIRCUIT-OPEN tool='{tool_name}' cooldown_remaining={remaining}s"
             ),
@@ -216,14 +216,14 @@ fn run_critical_section(p: &TokenBudgetParams) -> i32 {
         .unwrap_or(0);
     let loop_count = budget
         .get("loop_attempts")
-        .and_then(|v| v.get(&tool_name))
+        .and_then(|v| v.get(tool_name))
         .and_then(Value::as_u64)
         .unwrap_or(0);
 
     if loop_count >= max_attempts {
         let prev_open_count = circuits
             .get("circuits")
-            .and_then(|c| c.get(&tool_name))
+            .and_then(|c| c.get(tool_name))
             .and_then(|e| e.get("open_count"))
             .and_then(Value::as_u64)
             .unwrap_or(0);
@@ -242,13 +242,13 @@ fn run_critical_section(p: &TokenBudgetParams) -> i32 {
             "cooldown_seconds": stored_cooldown,
             "reason": format!("Loop: {tool_name} called >={max_attempts} times without success"),
         });
-        write_json(&circuit_path, &circuits);
+        write_json(circuit_path, &circuits);
 
         budget["fast_tier_triggered"] = json!(true);
         budget["fast_tier_tool"] = json!(tool_name);
-        write_json(&budget_path, &budget);
+        write_json(budget_path, &budget);
 
-        append_log(&log_file, &format!(
+        append_log(log_file, &format!(
             "[{timestamp}] CIRCUIT-TRIGGERED tool='{tool_name}' loop_count={loop_count} tokens={total_tokens}"
         ));
         // Same exit-code bug as the CircuitStatus::Open branch above: this
@@ -270,12 +270,12 @@ fn run_critical_section(p: &TokenBudgetParams) -> i32 {
     if matches!(status, CircuitStatus::HalfOpen) {
         if let Some(entry) = circuits
             .get_mut("circuits")
-            .and_then(|c| c.get_mut(&tool_name))
+            .and_then(|c| c.get_mut(tool_name))
         {
             entry["state"] = json!("closed");
             entry["closed_at"] =
                 json!(Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
-            write_json(&circuit_path, &circuits);
+            write_json(circuit_path, &circuits);
         }
         println!("[token-budget-guard] Circuit CLOSED for {tool_name} — probe succeeded");
     }
@@ -287,7 +287,7 @@ fn run_critical_section(p: &TokenBudgetParams) -> i32 {
         .unwrap_or(0)
         + 1;
     budget["loop_attempts"][tool_name] = json!(new_count);
-    write_json(&budget_path, &budget);
+    write_json(budget_path, &budget);
 
     println!(
         "[token-budget-guard] OK — {tool_name} (attempt {} / {max_attempts})",
