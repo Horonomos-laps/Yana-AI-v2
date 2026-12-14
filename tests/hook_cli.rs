@@ -98,3 +98,49 @@ fn self_mod_blocks_writes_to_the_safety_surface_only() {
 fn blast_radius_allows_a_small_command() {
     assert_eq!(run(&["blast-radius"], &bash("ls")).0, ALLOW);
 }
+
+fn cli(args: &[&str]) -> (i32, String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_yana-guard"))
+        .args(args)
+        .output()
+        .expect("run yana-guard");
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn install_status_and_uninstall_work_through_the_real_binary() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let project = dir.path().to_str().expect("utf-8 path");
+    assert_eq!(cli(&["install", "--project", project]).0, 0);
+    let (code, out, _) = cli(&["status", "--project", project]);
+    assert_eq!(code, 0);
+    assert_eq!(out.matches("Current").count(), 4, "{out}");
+    assert_eq!(cli(&["uninstall", "--project", project]).0, 0);
+    assert_eq!(
+        cli(&["status", "--project", project])
+            .1
+            .matches("Absent")
+            .count(),
+        4
+    );
+}
+
+#[test]
+fn install_refuses_a_broken_settings_file_with_exit_2() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let settings = dir.path().join(".claude/settings.json");
+    std::fs::create_dir_all(settings.parent().expect("parent")).expect("mkdir");
+    std::fs::write(&settings, "{broken").expect("write");
+    let (code, _, err) = cli(&[
+        "install",
+        "--project",
+        dir.path().to_str().expect("utf-8 path"),
+    ]);
+    assert_eq!(code, 2);
+    assert!(err.contains("left unchanged"), "{err}");
+    assert_eq!(std::fs::read_to_string(&settings).expect("read"), "{broken");
+}

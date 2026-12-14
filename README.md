@@ -28,23 +28,34 @@ Early. A part of the original repository moves here only when it is being fixed 
 
 Moved so far:
 
-- `src/guard` (command and path guards) and `src/flock_v1` (the file-lock primitive the lock and token-budget guards use), imported from the original repository at commit `ef588ab2`. 184 unit tests pass.
+- `src/guard` (command and path guards) and `src/flock_v1` (the file-lock primitive the lock and token-budget guards use), imported from the original repository at commit `ef588ab2`.
+- The audit log and its verifier, rewritten in Rust from three shell and Python files.
+- The installer, rewritten in Rust. It replaces the old copy-14,000-files installer with four lines in `settings.json`.
 
-## Try the guard as a hook
+CI runs format, clippy and the tests on Linux and macOS. Windows is not tested.
 
-Build from source (`cargo build --release`), then register it in a project's `.claude/settings.json`:
+## Use it in a project
 
-```json
-{
-  "hooks": {
-    "PreToolUse": [
-      { "matcher": "Bash", "hooks": [{ "type": "command", "command": "/path/to/yana-guard destructive" }] }
-    ]
-  }
-}
+Build from source (`cargo build --release`), then, from your project folder:
+
+```
+yana-guard install            # registers four hooks in .claude/settings.json
+yana-guard status             # shows which are registered
+yana-guard install --dry-run  # prints what would be written, changes nothing
+yana-guard uninstall          # removes only the hooks it added
 ```
 
-The guard reads the tool call from stdin and exits with code 2 to block. Subcommands: `destructive`, `blast-radius`, `self-mod`, `entry-point-check`, `token-budget`, `lock-with`, `lock-identity`.
+The hooks it registers: `destructive` and `blast-radius` before Bash commands, `self-mod` before file writes, and `audit-log` after every tool call. Each runs the absolute path of the binary, so keep the binary where it is or run `install` again after moving it.
+
+`install` follows a few rules so it cannot hurt a project:
+
+- A `settings.json` it cannot read is never treated as empty. The install stops with exit code 2 and leaves the file as it was.
+- The file is replaced atomically, keeps its permissions, is written through a symlink, and the first version is backed up once as `settings.json.yana-backup`.
+- Hooks you wrote are never touched. Only commands that run `yana-guard` are managed, and they keep extra fields such as `timeout`.
+- Two installs at once cannot lose each other's changes.
+- Nothing needs `jq`.
+
+The guard reads the tool call from stdin and exits with code 2 to block. Subcommands you can also register by hand: `entry-point-check`, `token-budget`, `lock-with`, `lock-identity`.
 
 ## Audit log
 
