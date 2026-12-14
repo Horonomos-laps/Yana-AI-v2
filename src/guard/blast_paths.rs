@@ -94,7 +94,9 @@ pub fn protected_hit(raw: &str, protected: &[String]) -> Option<String> {
     for p in protected {
         // Case-insensitive: macOS and Windows file systems ignore case.
         let p_lower = p.to_lowercase();
-        if matches_prefix(&rel.to_lowercase(), &p_lower) || matches_prefix(&raw.to_lowercase(), &p_lower) {
+        if matches_prefix(&rel.to_lowercase(), &p_lower)
+            || matches_prefix(&raw.to_lowercase(), &p_lower)
+        {
             return Some(p.clone());
         }
     }
@@ -177,7 +179,10 @@ mod tests {
         std::env::set_var("YANA_REPO_ROOT", "/workspaces/Yana-AI");
         let hit = protected_hit("/workspaces/Yana-AI/core/rules/00-meta.md", &prot());
         std::env::remove_var("YANA_REPO_ROOT");
-        assert!(hit.is_some(), "absolute path under repo root must be blocked");
+        assert!(
+            hit.is_some(),
+            "absolute path under repo root must be blocked"
+        );
     }
 
     #[test]
@@ -188,7 +193,10 @@ mod tests {
         let prior_dir = std::env::var("CLAUDE_PROJECT_DIR").ok();
         std::env::set_var("PWD", "/work/repo/src");
         std::env::set_var("CLAUDE_PROJECT_DIR", "/work/repo");
-        let hit = protected_hit("/work/repo/.claude/settings.json", &[".claude/settings.json".to_string()]);
+        let hit = protected_hit(
+            "/work/repo/.claude/settings.json",
+            &[".claude/settings.json".to_string()],
+        );
         match prior_pwd {
             Some(v) => std::env::set_var("PWD", v),
             None => std::env::remove_var("PWD"),
@@ -197,7 +205,10 @@ mod tests {
             Some(v) => std::env::set_var("CLAUDE_PROJECT_DIR", v),
             None => std::env::remove_var("CLAUDE_PROJECT_DIR"),
         }
-        assert!(hit.is_some(), "the project root, not the shell's cwd, anchors absolute paths");
+        assert!(
+            hit.is_some(),
+            "the project root, not the shell's cwd, anchors absolute paths"
+        );
     }
 
     #[test]
@@ -207,8 +218,14 @@ mod tests {
         let upper = protected_hit("/WORKSPACES/yana-ai/Core/Rules/x.md", &prot());
         let sibling = protected_hit("/WORKSPACES/yana-ai/core/rulesets/x.md", &prot());
         std::env::remove_var("YANA_REPO_ROOT");
-        assert!(upper.is_some(), "a differently cased root must not hide a protected path");
-        assert!(sibling.is_none(), "a sibling directory is still not protected");
+        assert!(
+            upper.is_some(),
+            "a differently cased root must not hide a protected path"
+        );
+        assert!(
+            sibling.is_none(),
+            "a sibling directory is still not protected"
+        );
     }
 
     #[test]
@@ -230,12 +247,18 @@ mod tests {
         std::env::remove_var("CLAUDE_PROJECT_DIR");
         let prior_pwd = std::env::var("PWD").ok();
         std::env::set_var("PWD", "/var/folders/fake/tmp.abc123");
-        let hit = protected_hit("/var/folders/fake/tmp.abc123/core/rules/00-meta.md", &prot());
+        let hit = protected_hit(
+            "/var/folders/fake/tmp.abc123/core/rules/00-meta.md",
+            &prot(),
+        );
         match prior_pwd {
             Some(v) => std::env::set_var("PWD", v),
             None => std::env::remove_var("PWD"),
         }
-        assert!(hit.is_some(), "absolute path resolved via $PWD fallback must be blocked");
+        assert!(
+            hit.is_some(),
+            "absolute path resolved via $PWD fallback must be blocked"
+        );
     }
 
     #[test]
@@ -266,7 +289,9 @@ mod tests {
 
     #[test]
     fn dotdot_path_to_entry_point_is_hit() {
-        assert!(entry_point_hit("scripts/../scripts/yana-rt-wrapper.js", &entry_points()).is_some());
+        assert!(
+            entry_point_hit("scripts/../scripts/yana-rt-wrapper.js", &entry_points()).is_some()
+        );
     }
 
     #[test]
@@ -304,7 +329,10 @@ mod tests {
     #[test]
     fn env_extension_adds_entry_point() {
         let _env = env_test_guard();
-        std::env::set_var("YANA_ENTRY_POINT_PATHS", "scripts/other-wrapper.sh:bin/cli.js");
+        std::env::set_var(
+            "YANA_ENTRY_POINT_PATHS",
+            "scripts/other-wrapper.sh:bin/cli.js",
+        );
         let points = entry_point_prefixes();
         std::env::remove_var("YANA_ENTRY_POINT_PATHS");
         assert!(points.iter().any(|p| p == "scripts/yana-rt-wrapper.js"));

@@ -29,7 +29,10 @@ pub fn state_dir() -> Result<PathBuf> {
             return Ok(PathBuf::from(base).join("yana-ai"));
         }
         if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
-            return Ok(PathBuf::from(home).join(".local").join("state").join("yana-ai"));
+            return Ok(PathBuf::from(home)
+                .join(".local")
+                .join("state")
+                .join("yana-ai"));
         }
         bail!("cannot find a per-user state directory: set {STATE_DIR_ENV}")
     }
@@ -41,14 +44,29 @@ pub fn state_dir() -> Result<PathBuf> {
 /// The checks run on the path with every symlink resolved, and that resolved path is
 /// what is returned and used, so a link in any ancestor cannot move the key into a checkout.
 fn check_override(dir: &Path) -> Result<PathBuf> {
-    if !dir.is_absolute() || dir.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
-        bail!("{STATE_DIR_ENV} must be an absolute path without `..`: {}", dir.display());
+    if !dir.is_absolute()
+        || dir
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        bail!(
+            "{STATE_DIR_ENV} must be an absolute path without `..`: {}",
+            dir.display()
+        );
     }
     let resolved = resolve_existing_prefix(dir)?;
-    let in_checkout = std::env::current_dir().and_then(fs::canonicalize).map_or(true, |cwd| resolved.starts_with(cwd))
-        || resolved.ancestors().any(|ancestor| ancestor.join(".git").exists());
+    let in_checkout = std::env::current_dir()
+        .and_then(fs::canonicalize)
+        .map_or(true, |cwd| resolved.starts_with(cwd))
+        || resolved
+            .ancestors()
+            .any(|ancestor| ancestor.join(".git").exists());
     if in_checkout {
-        bail!("{STATE_DIR_ENV} must be outside any project checkout: {} (resolves to {})", dir.display(), resolved.display());
+        bail!(
+            "{STATE_DIR_ENV} must be outside any project checkout: {} (resolves to {})",
+            dir.display(),
+            resolved.display()
+        );
     }
     Ok(resolved)
 }
@@ -71,7 +89,10 @@ pub(crate) fn resolve_existing_prefix(path: &Path) -> Result<PathBuf> {
                 rest.push(name.to_os_string());
                 probe = parent;
             }
-            Err(error) => return Err(error).with_context(|| format!("cannot resolve {STATE_DIR_ENV}: {}", path.display())),
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("cannot resolve {STATE_DIR_ENV}: {}", path.display()))
+            }
         }
     }
 }

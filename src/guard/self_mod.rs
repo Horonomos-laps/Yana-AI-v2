@@ -84,7 +84,9 @@ const PATH_FIELDS: [&str; 4] = ["path", "file_path", "target_file", "notebook_pa
 /// Claude Code always sends an object; anything else means the guard cannot
 /// tell which file is meant, so the caller refuses.
 fn parse_payload(buf: &str) -> Option<serde_json::Value> {
-    serde_json::from_str::<serde_json::Value>(buf).ok().filter(serde_json::Value::is_object)
+    serde_json::from_str::<serde_json::Value>(buf)
+        .ok()
+        .filter(serde_json::Value::is_object)
 }
 
 /// Every target path in `tool_input`. For file and write tools, `Err` when the
@@ -99,14 +101,20 @@ fn target_paths(tool: &str, input: &serde_json::Value) -> Result<Vec<String>, St
         return Ok(Vec::new());
     }
     let Some(map) = input.as_object() else {
-        return if strict { Err("tool_input is not a JSON object".into()) } else { Ok(Vec::new()) };
+        return if strict {
+            Err("tool_input is not a JSON object".into())
+        } else {
+            Ok(Vec::new())
+        };
     };
     let mut out = Vec::new();
     for field in PATH_FIELDS {
         match map.get(field) {
             None | Some(serde_json::Value::Null) => {}
             Some(serde_json::Value::String(s)) => out.push(s.clone()),
-            Some(serde_json::Value::Array(items)) if items.iter().all(serde_json::Value::is_string) => {
+            Some(serde_json::Value::Array(items))
+                if items.iter().all(serde_json::Value::is_string) =>
+            {
                 out.extend(items.iter().filter_map(|v| v.as_str().map(String::from)));
             }
             Some(_) if strict => return Err(format!("tool_input.{field} is not a string")),
@@ -174,23 +182,40 @@ struct Denial {
 }
 
 fn denial(reason: impl Into<String>, path: &str, tool: &str) -> Denial {
-    Denial { reason: reason.into(), path: path.into(), tool: tool.into() }
+    Denial {
+        reason: reason.into(),
+        path: path.into(),
+        tool: tool.into(),
+    }
 }
 
 /// The whole decision, without I/O. `Ok` means allow.
 fn evaluate(buf: &str) -> Result<(), Denial> {
     let Some(raw) = parse_payload(buf) else {
-        return Err(denial("The hook payload is empty or not a JSON object. Failing closed.", "", "unknown"));
+        return Err(denial(
+            "The hook payload is empty or not a JSON object. Failing closed.",
+            "",
+            "unknown",
+        ));
     };
     let Some(tool) = raw["tool_name"].as_str() else {
-        return Err(denial("The hook payload has no string tool_name. Failing closed.", "", "unknown"));
+        return Err(denial(
+            "The hook payload has no string tool_name. Failing closed.",
+            "",
+            "unknown",
+        ));
     };
-    let targets = target_paths(tool, &raw["tool_input"]).map_err(|why| denial(format!("{why}. Failing closed."), "", tool))?;
+    let targets = target_paths(tool, &raw["tool_input"])
+        .map_err(|why| denial(format!("{why}. Failing closed."), "", tool))?;
 
     // The signing key is secret to reads too; every other safety path is write-only.
     if touches_signing_key(tool, &raw["tool_input"]) {
         let path = targets.first().map(String::as_str).unwrap_or_default();
-        return Err(denial("Receipt signing key or its state directory (docs/RECEIPT-SIGNING.md).", path, tool));
+        return Err(denial(
+            "Receipt signing key or its state directory (docs/RECEIPT-SIGNING.md).",
+            path,
+            tool,
+        ));
     }
 
     // Only guard write-class tools; everything else passes straight through.
@@ -209,7 +234,10 @@ fn evaluate(buf: &str) -> Result<(), Denial> {
 
     let protected = write_protected();
     for target in targets.iter().filter(|t| !t.is_empty()) {
-        if let Some(hit) = spellings(target).iter().find_map(|t| protected_hit(t, &protected)) {
+        if let Some(hit) = spellings(target)
+            .iter()
+            .find_map(|t| protected_hit(t, &protected))
+        {
             let reason = format!(
                 "Path '{hit}' is part of Yana AI's safety surface. \
                  Direct edits to rules, hooks, gates, guards, or the hook registry \
@@ -226,7 +254,11 @@ pub fn cmd_self_mod() -> i32 {
     let mut buf = String::new();
     if std::io::stdin().read_to_string(&mut buf).is_err() {
         // Cannot read the payload: fail closed.
-        return deny_json("self-mod guard: could not read hook payload. Failing closed.", "", "unknown");
+        return deny_json(
+            "self-mod guard: could not read hook payload. Failing closed.",
+            "",
+            "unknown",
+        );
     }
     match evaluate(&buf) {
         Ok(()) => 0,

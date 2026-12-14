@@ -20,9 +20,17 @@ fn run(args: &[&str], stdin: &str) -> (i32, String) {
         .stderr(Stdio::piped())
         .spawn()
         .expect("start yana-guard");
-    child.stdin.take().expect("stdin").write_all(stdin.as_bytes()).expect("write payload");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(stdin.as_bytes())
+        .expect("write payload");
     let out = child.wait_with_output().expect("wait");
-    (out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout).into_owned())
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+    )
 }
 
 fn bash(command: &str) -> String {
@@ -42,16 +50,28 @@ fn destructive_allows_ordinary_commands() {
 
 #[test]
 fn destructive_blocks_the_dangerous_ones_with_a_deny_message() {
-    for cmd in ["rm -rf /", "rm -rf ~/project", "git push --force origin main", "git reset --hard HEAD~3", "DROP TABLE users;"] {
+    for cmd in [
+        "rm -rf /",
+        "rm -rf ~/project",
+        "git push --force origin main",
+        "git reset --hard HEAD~3",
+        "DROP TABLE users;",
+    ] {
         let (code, out) = run(&["destructive"], &bash(cmd));
         assert_eq!(code, BLOCK, "{cmd}");
-        assert!(out.contains("\"permissionDecision\""), "{cmd} gave no deny JSON: {out}");
+        assert!(
+            out.contains("\"permissionDecision\""),
+            "{cmd} gave no deny JSON: {out}"
+        );
     }
 }
 
 #[test]
 fn destructive_blocks_a_command_hidden_inside_an_interpreter() {
-    let (code, _) = run(&["destructive"], &bash("python3 -c \"import os; os.system('rm -rf /')\""));
+    let (code, _) = run(
+        &["destructive"],
+        &bash("python3 -c \"import os; os.system('rm -rf /')\""),
+    );
     assert_eq!(code, BLOCK);
 }
 
@@ -63,7 +83,14 @@ fn destructive_fails_closed_on_invalid_json_and_allows_empty_input() {
 
 #[test]
 fn self_mod_blocks_writes_to_the_safety_surface_only() {
-    assert_eq!(run(&["self-mod"], &write_tool("core/rules/00-meta-rule-enforcer.md")).0, BLOCK);
+    assert_eq!(
+        run(
+            &["self-mod"],
+            &write_tool("core/rules/00-meta-rule-enforcer.md")
+        )
+        .0,
+        BLOCK
+    );
     assert_eq!(run(&["self-mod"], &write_tool("src/app.rs")).0, ALLOW);
 }
 
