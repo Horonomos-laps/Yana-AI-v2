@@ -24,7 +24,27 @@ Patching one problem exposed the next, so the work moves here in ordered layers.
 
 ## Status
 
-Early. No source code has been moved yet. A part of the original repository moves here only when it is being fixed or redesigned, and only after it passes review. Until then the original repository remains the working source. Nothing here is ready to use yet.
+Early. A part of the original repository moves here only when it is being fixed or redesigned, and only after it passes review. Until then the original repository remains the working source. Nothing here is ready to use yet.
+
+Moved so far:
+
+- `src/guard` (command and path guards) and `src/flock_v1` (the file-lock primitive the lock and token-budget guards use), imported from the original repository at commit `ef588ab2`. 184 unit tests pass.
+
+## Try the guard as a hook
+
+Build from source (`cargo build --release`), then register it in a project's `.claude/settings.json`:
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      { "matcher": "Bash", "hooks": [{ "type": "command", "command": "/path/to/yana-guard destructive" }] }
+    ]
+  }
+}
+```
+
+The guard reads the tool call from stdin and exits with code 2 to block. Subcommands: `destructive`, `blast-radius`, `self-mod`, `entry-point-check`, `token-budget`, `lock-with`, `lock-identity`.
 
 ## License
 
