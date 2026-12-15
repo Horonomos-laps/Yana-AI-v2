@@ -5,4 +5,5 @@ pub mod evidence;
 pub mod filelock;
 pub mod flock_v1;
 pub mod guard;
+pub mod harness;
 pub mod install;
