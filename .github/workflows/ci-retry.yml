@@ -1,0 +1,38 @@
+name: ci-retry
+
+# A hosted runner sometimes never picks up a job: it is cancelled after 15 minutes with no step
+# started. That says nothing about the code. When a ci or release run failed ONLY for that reason,
+# run the failed jobs once more. A job that started and failed is never retried, so a real test
+# failure stays red. One retry at most (run_attempt must be 1).
+
+on:
+  workflow_run:
+    workflows: [ci, release]
+    types: [completed]
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  retry:
+    name: rerun jobs that never started
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt == 1
+    runs-on: ubuntu-latest
+    steps:
+      - name: Rerun only when nothing failed after starting
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          jobs=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs" --paginate)
+          never_started=$(echo "$jobs" | jq '[.jobs[] | select(.conclusion == "cancelled" or .conclusion == "failure") | select((.steps | length) == 0)] | length')
+          failed_after_start=$(echo "$jobs" | jq '[.jobs[] | select(.conclusion == "failure") | select((.steps | length) > 0)] | length')
+          echo "never started: $never_started, failed after starting: $failed_after_start"
+          if [ "$never_started" -gt 0 ] && [ "$failed_after_start" -eq 0 ]; then
+            gh run rerun "$RUN_ID" --repo "$REPO" --failed
+            echo "rerun requested"
+          else
+            echo "not retrying"
+          fi
