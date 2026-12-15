@@ -7,7 +7,7 @@
 //! builds the path at run time (a variable, a glob such as `signing-k*`) is not
 //! recognised.
 
-use crate::state as signing;
+use crate::evidence::signing;
 use std::path::{Component, Path, PathBuf};
 
 /// Exact names of the key files (signing.rs), plus the prefix of its temp file.
