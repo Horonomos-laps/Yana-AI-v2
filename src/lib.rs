@@ -7,3 +7,4 @@ pub mod flock_v1;
 pub mod guard;
 pub mod harness;
 pub mod install;
+pub mod observability;

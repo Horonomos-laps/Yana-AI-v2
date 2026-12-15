@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use yana_guard::evidence::{self, EvidenceAction};
 use yana_guard::guard::{dispatch, GuardAction};
 use yana_guard::harness::{self, HarnessAction};
+use yana_guard::observability::{self, ObservabilityAction};
 use yana_guard::{audit, install};
 
 #[derive(Parser)]
@@ -32,6 +33,11 @@ enum Action {
     Harness {
         #[command(subcommand)]
         action: HarnessAction,
+    },
+    /// Tool-call activity summarised from the audit log (read-only).
+    Observability {
+        #[command(subcommand)]
+        action: ObservabilityAction,
     },
     /// PostToolUse hook: append the tool call to the hash-chained audit log. Never blocks.
     AuditLog,
@@ -72,6 +78,14 @@ fn main() {
         Action::Guard(action) => dispatch(action),
         Action::Evidence { action } => evidence::dispatch(action),
         Action::Harness { action } => std::process::exit(harness::dispatch(action)),
+        Action::Observability { action } => match action {
+            ObservabilityAction::Show { last, json } => {
+                observability::cmd_observability_show(last, json)
+            }
+            ObservabilityAction::Breakdown { by, last } => {
+                observability::cmd_observability_breakdown(by, last)
+            }
+        },
         Action::AuditLog => std::process::exit(audit::cmd_audit_log()),
         Action::AuditVerify { log } => std::process::exit(audit::cmd_audit_verify(log)),
         Action::Install {
