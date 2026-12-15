@@ -52,7 +52,9 @@ pub fn from_hex(text: &str, expected_len: usize) -> Result<Vec<u8>> {
     }
     let mut out = Vec::with_capacity(expected_len);
     let bytes = text.as_bytes();
-    for pair in bytes.chunks_exact(2) {
+    // The length was checked to be even above, so there is no remainder.
+    let (pairs, _) = bytes.as_chunks::<2>();
+    for pair in pairs {
         out.push((nibble(pair[0])? << 4) | nibble(pair[1])?);
     }
     Ok(out)
