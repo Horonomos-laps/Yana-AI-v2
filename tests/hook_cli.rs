@@ -33,6 +33,34 @@ fn run(args: &[&str], stdin: &str) -> (i32, String) {
     )
 }
 
+/// Like `run`, but also returns what the guard wrote to stderr.
+fn run_with_stderr(args: &[&str], stdin: &str) -> (i32, String, String) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_yana-guard"))
+        .args(args)
+        .current_dir(dir.path())
+        .env("HOME", dir.path())
+        .env("CLAUDE_PROJECT_DIR", dir.path())
+        .env_remove("YANA_STATE_DIR")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start yana-guard");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(stdin.as_bytes())
+        .expect("write payload");
+    let out = child.wait_with_output().expect("wait");
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
 fn bash(command: &str) -> String {
     serde_json::json!({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": command}}).to_string()
 }
@@ -189,4 +217,17 @@ fn evidence_receipts_verify_and_a_changed_output_is_caught() {
 
     std::fs::write(&receipt, signed.replace("12/12", "99/99")).expect("alter");
     assert_eq!(verify(path), 2, "an altered output must be refused");
+}
+
+#[test]
+fn a_block_gives_the_reason_on_stderr_as_well_as_in_the_json() {
+    let (code, out, err) = run_with_stderr(&["destructive"], &bash("rm -rf /"));
+    assert_eq!(code, BLOCK);
+    assert!(out.contains("permissionDecisionReason"), "{out}");
+    assert!(
+        err.trim().starts_with("Blocked:"),
+        "a hook bridge that reads only stderr must still see why: {err:?}"
+    );
+    let (code, out, err) = run_with_stderr(&["destructive"], &bash("ls"));
+    assert_eq!((code, out.as_str(), err.as_str()), (ALLOW, "", ""));
 }

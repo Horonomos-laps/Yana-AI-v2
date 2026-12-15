@@ -85,10 +85,9 @@ impl Host {
     pub fn deny(self, reason: &str) -> i32 {
         let (out, code) = self.deny_payload(reason);
         println!("{out}");
-        if code == 0 {
-            // Also on stderr, for a tool that shows it when it ignores stdout.
-            eprintln!("{reason}");
-        }
+        // Also on stderr: a tool that blocks on exit 2 may read the reason from stderr only
+        // (the DeepSeek Harness hook bridge does), and others show it when they ignore stdout.
+        eprintln!("{reason}");
         code
     }
 
