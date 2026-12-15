@@ -11,6 +11,7 @@ pub mod cost;
 pub mod inventory;
 #[cfg(test)]
 mod inventory_tests;
+pub mod trim;
 
 use clap::Subcommand;
 use std::collections::BTreeMap;
@@ -46,6 +47,20 @@ pub enum HarnessAction {
         json: bool,
         /// How many of the largest items to list.
         #[arg(long, default_value_t = 10)]
+        top: usize,
+    },
+    /// Suggest which skills could leave the always-loaded listing, with the tokens that would save:
+    /// skills that share a name, skills the audit marks as errors, and the longest listings (read-only).
+    /// It does not say which skills are unused; that needs usage data and a person's decision.
+    Trim {
+        /// Project root to inspect.
+        #[arg(long, default_value = ".")]
+        root: PathBuf,
+        /// Print the report as JSON (`schema_version` 1).
+        #[arg(long)]
+        json: bool,
+        /// How many duplicate groups and broken skills to list.
+        #[arg(long, default_value_t = 12)]
         top: usize,
     },
 }
@@ -128,6 +143,24 @@ pub fn dispatch(action: HarnessAction) -> i32 {
             }
             Err(error) => {
                 eprintln!("harness cost: {error}");
+                2
+            }
+        },
+        HarnessAction::Trim { root, json, top } => match inventory::resolve_root(&root) {
+            Ok(root) => {
+                let report = trim::analyse(&root);
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&report).expect("report serializes")
+                    );
+                } else {
+                    trim::print_human(&report, top);
+                }
+                0
+            }
+            Err(error) => {
+                eprintln!("harness trim: {error}");
                 2
             }
         },
