@@ -3,9 +3,13 @@
 
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
+use yana_guard::design::{self, DesignAction};
 use yana_guard::evidence::{self, EvidenceAction};
+use yana_guard::filescan::{self, FilescanAction};
 use yana_guard::guard::{dispatch, GuardAction};
 use yana_guard::harness::{self, HarnessAction};
+use yana_guard::research::{self, ResearchAction};
+use yana_guard::route::{self, RouteAction};
 use yana_guard::{audit, install};
 
 #[derive(Parser)]
@@ -32,6 +36,26 @@ enum Action {
     Harness {
         #[command(subcommand)]
         action: HarnessAction,
+    },
+    /// Decide whether a task may go to a cloud model or must stay local, by how sensitive it looks.
+    Route {
+        #[command(subcommand)]
+        action: RouteAction,
+    },
+    /// Design helpers: fetch a page safely (private addresses refused) and read design tokens.
+    Design {
+        #[command(subcommand)]
+        action: DesignAction,
+    },
+    /// Record and rank research notes.
+    Research {
+        #[command(subcommand)]
+        action: ResearchAction,
+    },
+    /// Scan files for risky content.
+    Filescan {
+        #[command(subcommand)]
+        action: FilescanAction,
     },
     /// PostToolUse hook: append the tool call to the hash-chained audit log. Never blocks.
     AuditLog,
@@ -72,6 +96,10 @@ fn main() {
         Action::Guard(action) => dispatch(action),
         Action::Evidence { action } => evidence::dispatch(action),
         Action::Harness { action } => std::process::exit(harness::dispatch(action)),
+        Action::Route { action } => route::dispatch(action),
+        Action::Design { action } => design::dispatch(action),
+        Action::Research { action } => research::dispatch(action),
+        Action::Filescan { action } => filescan::dispatch(action),
         Action::AuditLog => std::process::exit(audit::cmd_audit_log()),
         Action::AuditVerify { log } => std::process::exit(audit::cmd_audit_verify(log)),
         Action::Install {
