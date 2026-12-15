@@ -3,11 +3,14 @@
 
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
+use yana_guard::ci::{self, CiAction};
 use yana_guard::design::{self, DesignAction};
 use yana_guard::evidence::{self, EvidenceAction};
 use yana_guard::filescan::{self, FilescanAction};
 use yana_guard::guard::{dispatch, GuardAction};
 use yana_guard::harness::{self, HarnessAction};
+use yana_guard::hunt::{self, HuntAction};
+use yana_guard::map::{self, MapAction};
 use yana_guard::research::{self, ResearchAction};
 use yana_guard::route::{self, RouteAction};
 use yana_guard::{audit, install};
@@ -57,6 +60,21 @@ enum Action {
         #[command(subcommand)]
         action: FilescanAction,
     },
+    /// Security hunt over a project: secrets, code, dependencies and supply chain.
+    Hunt {
+        #[command(subcommand)]
+        action: HuntAction,
+    },
+    /// Show the agent's blast radius: what an AI agent can reach in a project.
+    Map {
+        #[command(subcommand)]
+        action: MapAction,
+    },
+    /// Check CI/CD workflows for security and reliability issues.
+    Ci {
+        #[command(subcommand)]
+        action: CiAction,
+    },
     /// PostToolUse hook: append the tool call to the hash-chained audit log. Never blocks.
     AuditLog,
     /// Check the audit log chain. Exit 0 intact, 1 broken, 2 log missing or unreadable.
@@ -100,6 +118,9 @@ fn main() {
         Action::Design { action } => design::dispatch(action),
         Action::Research { action } => research::dispatch(action),
         Action::Filescan { action } => filescan::dispatch(action),
+        Action::Hunt { action } => hunt::dispatch(action),
+        Action::Map { action } => map::dispatch(action),
+        Action::Ci { action } => ci::dispatch(action),
         Action::AuditLog => std::process::exit(audit::cmd_audit_log()),
         Action::AuditVerify { log } => std::process::exit(audit::cmd_audit_verify(log)),
         Action::Install {
