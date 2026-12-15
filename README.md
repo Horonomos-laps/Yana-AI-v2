@@ -33,6 +33,7 @@ Moved so far:
 - The installer, rewritten in Rust. It replaces the old copy-14,000-files installer with four lines in `settings.json`.
 - `src/evidence` (signed receipts), imported from the original repository at commit `ef588ab2`. `evidence run` runs a command and signs its output with an Ed25519 key kept outside the project; `evidence verify` checks a receipt with the public key only. Not moved: `git_measure`, which needs the command-isolation helper from the original `capability` module.
 - `src/harness` (`yana-guard harness audit --root DIR`), imported from the original repository at commit `ef588ab2`. A read-only check of the agent and skill files a project carries: duplicate skill names, skills over the line limit, references to removed APIs, reviewer agents that hold write tools. Exit 0 when clean or warnings only, 1 on an error, 2 when the root cannot be read.
+- `yana-guard harness cost --root DIR` (new, written here): a rough estimate of the tokens a project puts in front of the model before any work starts: skill and agent listings, `CLAUDE.md`, `AGENTS.md`, `.claude/rules` and slash commands. It counts characters divided by 3.5, not the model's own tokenizer, and it does not see user-level skills or MCP tool lists, so use it to compare a project with itself. On the original repository it reports about 189,000 tokens (skills 99,000, rules 79,000).
 
 CI runs format, clippy and the tests on Linux and macOS. Windows is not tested.
 

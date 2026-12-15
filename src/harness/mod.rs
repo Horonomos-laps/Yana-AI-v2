@@ -7,6 +7,7 @@
 pub mod audit;
 #[cfg(test)]
 mod audit_tests;
+pub mod cost;
 pub mod inventory;
 #[cfg(test)]
 mod inventory_tests;
@@ -32,6 +33,20 @@ pub enum HarnessAction {
         /// Print every finding instead of the first few per code.
         #[arg(long)]
         all: bool,
+    },
+    /// Estimate the tokens the project puts in front of the model before any work starts:
+    /// skill and agent listings, CLAUDE.md, AGENTS.md, rules and slash commands (read-only).
+    /// An estimate (characters / 3.5), not the model's tokenizer.
+    Cost {
+        /// Project root to inspect.
+        #[arg(long, default_value = ".")]
+        root: PathBuf,
+        /// Print the report as JSON (`schema_version` 1).
+        #[arg(long)]
+        json: bool,
+        /// How many of the largest items to list.
+        #[arg(long, default_value_t = 10)]
+        top: usize,
     },
 }
 
@@ -95,6 +110,24 @@ pub fn dispatch(action: HarnessAction) -> i32 {
             }
             Err(error) => {
                 eprintln!("harness audit: {error}");
+                2
+            }
+        },
+        HarnessAction::Cost { root, json, top } => match inventory::resolve_root(&root) {
+            Ok(root) => {
+                let report = cost::measure(&root);
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&report).expect("report serializes")
+                    );
+                } else {
+                    cost::print_human(&report, top);
+                }
+                0
+            }
+            Err(error) => {
+                eprintln!("harness cost: {error}");
                 2
             }
         },
