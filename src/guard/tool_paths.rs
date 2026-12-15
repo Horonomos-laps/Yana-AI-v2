@@ -116,7 +116,7 @@ pub fn touches_signing_key(tool: &str, input: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state as signing;
+    use crate::evidence::signing;
     use serde_json::json;
 
     fn key() -> String {

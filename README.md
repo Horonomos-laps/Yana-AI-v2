@@ -31,6 +31,7 @@ Moved so far:
 - `src/guard` (command and path guards) and `src/flock_v1` (the file-lock primitive the lock and token-budget guards use), imported from the original repository at commit `ef588ab2`.
 - The audit log and its verifier, rewritten in Rust from three shell and Python files.
 - The installer, rewritten in Rust. It replaces the old copy-14,000-files installer with four lines in `settings.json`.
+- `src/evidence` (signed receipts), imported from the original repository at commit `ef588ab2`. `evidence run` runs a command and signs its output with an Ed25519 key kept outside the project; `evidence verify` checks a receipt with the public key only. Not moved: `git_measure`, which needs the command-isolation helper from the original `capability` module.
 
 CI runs format, clippy and the tests on Linux and macOS. Windows is not tested.
 
