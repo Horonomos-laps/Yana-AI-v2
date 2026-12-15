@@ -5,6 +5,7 @@ use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 use yana_guard::evidence::{self, EvidenceAction};
 use yana_guard::guard::{dispatch, GuardAction};
+use yana_guard::harness::{self, HarnessAction};
 use yana_guard::{audit, install};
 
 #[derive(Parser)]
@@ -26,6 +27,11 @@ enum Action {
     Evidence {
         #[command(subcommand)]
         action: EvidenceAction,
+    },
+    /// Check the agent and skill files a project carries (read-only).
+    Harness {
+        #[command(subcommand)]
+        action: HarnessAction,
     },
     /// PostToolUse hook: append the tool call to the hash-chained audit log. Never blocks.
     AuditLog,
@@ -65,6 +71,7 @@ fn main() {
     match Cli::parse().action {
         Action::Guard(action) => dispatch(action),
         Action::Evidence { action } => evidence::dispatch(action),
+        Action::Harness { action } => std::process::exit(harness::dispatch(action)),
         Action::AuditLog => std::process::exit(audit::cmd_audit_log()),
         Action::AuditVerify { log } => std::process::exit(audit::cmd_audit_verify(log)),
         Action::Install {
