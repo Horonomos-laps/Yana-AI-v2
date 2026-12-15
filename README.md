@@ -32,6 +32,7 @@ Moved so far:
 - The audit log and its verifier, rewritten in Rust from three shell and Python files.
 - The installer, rewritten in Rust. It replaces the old copy-14,000-files installer with four lines in `settings.json`.
 - `src/evidence` (signed receipts), imported from the original repository at commit `ef588ab2`. `evidence run` runs a command and signs its output with an Ed25519 key kept outside the project; `evidence verify` checks a receipt with the public key only. Not moved: `git_measure`, which needs the command-isolation helper from the original `capability` module.
+- `src/harness` (`yana-guard harness audit --root DIR`), imported from the original repository at commit `ef588ab2`. A read-only check of the agent and skill files a project carries: duplicate skill names, skills over the line limit, references to removed APIs, reviewer agents that hold write tools. Exit 0 when clean or warnings only, 1 on an error, 2 when the root cannot be read.
 
 CI runs format, clippy and the tests on Linux and macOS. Windows is not tested.
 
