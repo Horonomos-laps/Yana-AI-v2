@@ -11,117 +11,19 @@
 //!   2. The "CIRCUIT BREAKER TRIGGERED" box prints that same flat cooldown
 //!      in its "tool BLOCKED for Ns" line, not the escalating one either.
 
+mod entry;
+
 use chrono::Utc;
+pub use entry::cmd_token_budget;
 use serde_json::{json, Value};
 use std::fs;
-use std::io::Read;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
-
-fn env_str(key: &str, default: &str) -> String {
-    std::env::var(key).unwrap_or_else(|_| default.to_string())
-}
-
-// BUG FIX (2026-09-05): `tool` here only ever came from the `--tool` CLI
-// flag (never passed by the real call site — core/hooks/token-budget-guard.sh
-// execs straight into `yana-rt guard token-budget` with no arguments) or the
-// `CLAUDE_TOOL_NAME` env var (never set by Claude Code's PreToolUse hook
-// contract, which passes tool_name on stdin as JSON instead). Both were
-// reliably absent, so every invocation resolved to "unknown" — the exact
-// same false-positive-lockout bug fixed in the bash/node fallback earlier
-// today, just reintroduced on the Rust fast path that actually executes
-// whenever `yana-rt` is on PATH (confirmed live: it is, and this path is
-// what ran). Mirrors `cmd_destructive`'s stdin-JSON parsing above.
-fn read_tool_name_from_stdin() -> Option<String> {
-    let mut buf = String::new();
-    std::io::stdin().read_to_string(&mut buf).ok()?;
-    let event: super::HookEvent = serde_json::from_str(&buf).ok()?;
-    if event.tool_name.is_empty() {
-        None
-    } else {
-        Some(event.tool_name)
-    }
-}
-
-fn env_u64(key: &str, default: u64) -> u64 {
-    std::env::var(key)
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(default)
-}
 
 enum CircuitStatus {
     Closed,
     HalfOpen,
     Open(u64),
-}
-
-pub fn cmd_token_budget(tool: Option<String>) -> i32 {
-    if std::env::var("YANA_BUDGET_BYPASS").ok().as_deref() == Some("1") {
-        println!("[token-budget-guard] BYPASS active");
-        return 0;
-    }
-
-    let project_root = match crate::flock_v1::project_root_from_env() {
-        Ok(root) => root,
-        Err(error) => {
-            eprintln!("[token-budget-guard] {error:#}");
-            return 1;
-        }
-    };
-    let default_budget = project_root.join("core/memory/L2_session/token-budget.json");
-    let default_circuit = project_root.join("core/memory/L2_session/circuit-state.json");
-    let budget_path = std::env::var("YANA_TOKEN_BUDGET")
-        .unwrap_or_else(|_| default_budget.to_string_lossy().into_owned());
-    let circuit_path = std::env::var("YANA_CIRCUIT_STATE")
-        .unwrap_or_else(|_| default_circuit.to_string_lossy().into_owned());
-    let max_loop_tokens = env_u64("YANA_MAX_LOOP_TOKENS", 50_000);
-    let max_attempts = env_u64("YANA_MAX_FIX_ATTEMPTS", 5);
-    let cooldown_seconds = env_u64("YANA_CIRCUIT_COOLDOWN", 60);
-    let log_file = env_str("YANA_LOG", "/tmp/yana-ai-audit.log");
-    let fast_tier_model = env_str("YANA_FAST_TIER_MODEL", "claude-haiku-4-5-20251001");
-
-    let tool_name = tool
-        .or_else(read_tool_name_from_stdin)
-        .or_else(|| std::env::var("CLAUDE_TOOL_NAME").ok())
-        .unwrap_or_else(|| "unknown".to_string());
-
-    // ADR-008 — the entire read(budget+circuit) -> decide -> write unit
-    // below is one locked critical section, keyed on budget_path. This is
-    // the file core/hooks/risk-scorer.sh (Python) also writes on the same
-    // PreToolUse event, with no prior coordination between the two; and
-    // this Rust path is what most invocations actually hit (the bash/node
-    // script execs straight into it whenever yana-rt is on PATH — see
-    // core/hooks/token-budget-guard.sh's own comment), so locking only
-    // the bash/node fallback would leave the cross-language race open in
-    // the common case. On a lock timeout, degrade to running unlocked
-    // rather than hard-blocking the tool call over a budget-tracking
-    // hook's own contention — this hook's own long-standing convention
-    // (see the `2>/dev/null || true` pattern throughout the original bash
-    // script) is to fail open on infrastructure problems, not to let them
-    // block real work.
-    let params = TokenBudgetParams {
-        tool_name: &tool_name,
-        budget_path: &budget_path,
-        circuit_path: &circuit_path,
-        max_loop_tokens,
-        max_attempts,
-        cooldown_seconds,
-        log_file: &log_file,
-        fast_tier_model: &fast_tier_model,
-    };
-    match crate::flock_v1::with_lock(
-        "key/state/token-budget.json",
-        &project_root,
-        std::time::Duration::from_secs(10),
-        || run_critical_section(&params),
-    ) {
-        Ok(code) => code,
-        Err(lock_err) => {
-            eprintln!("[token-budget-guard] lock unavailable: {lock_err:#}");
-            1
-        }
-    }
 }
 
 struct TokenBudgetParams<'a> {
@@ -379,101 +281,4 @@ fn append_log(log_file: &str, line: &str) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Regression test for the 2026-08-09 fix: a circuit-OPEN decision
-    /// must return exit 2 (the only code Claude Code's PreToolUse hook
-    /// contract recognizes as "deny"), not a plain `1` that gets treated
-    /// as a hook error and lets the tool call through anyway. Exercises
-    /// `run_critical_section` directly, bypassing the flock-v1 lock
-    /// wrapper in `cmd_token_budget` (that lock's own file-based state is
-    /// environment-dependent and orthogonal to this exit-code contract).
-    #[test]
-    fn circuit_open_denies_with_exit_2() {
-        let dir =
-            std::env::temp_dir().join(format!("yana-token-budget-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let budget_path = dir.join("budget.json");
-        let circuit_path = dir.join("circuit.json");
-
-        std::fs::write(
-            &budget_path,
-            r#"{"total_tokens_used":0,"loop_attempts":{}}"#,
-        )
-        .unwrap();
-        let now_epoch = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-        let circuit_json = json!({
-            "circuits": {
-                "Bash": { "state": "open", "opened_at_epoch": now_epoch }
-            }
-        });
-        std::fs::write(&circuit_path, circuit_json.to_string()).unwrap();
-
-        let log_path = dir.join("audit.log");
-        let params = TokenBudgetParams {
-            tool_name: "Bash",
-            budget_path: budget_path.to_str().unwrap(),
-            circuit_path: circuit_path.to_str().unwrap(),
-            max_loop_tokens: 50_000,
-            max_attempts: 5,
-            cooldown_seconds: 60,
-            log_file: log_path.to_str().unwrap(),
-            fast_tier_model: "claude-haiku-4-5-20251001",
-        };
-
-        let code = run_critical_section(&params);
-        assert_eq!(
-            code, 2,
-            "circuit-open must return exit 2 (deny), not {code}"
-        );
-
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    /// Same bug, other branch: a loop-count trip (circuit going from
-    /// closed to open on THIS call, not already open) also used to
-    /// `return 1` instead of denying with exit 2.
-    #[test]
-    fn circuit_trigger_denies_with_exit_2() {
-        let dir = std::env::temp_dir().join(format!(
-            "yana-token-budget-test-trigger-{}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let budget_path = dir.join("budget.json");
-        let circuit_path = dir.join("circuit.json");
-
-        // loop_attempts already at the max_attempts threshold -> this call
-        // is the one that trips the circuit from closed to open.
-        std::fs::write(
-            &budget_path,
-            r#"{"total_tokens_used":0,"loop_attempts":{"Bash":5}}"#,
-        )
-        .unwrap();
-        std::fs::write(&circuit_path, r#"{"circuits":{}}"#).unwrap();
-
-        let log_path = dir.join("audit.log");
-        let params = TokenBudgetParams {
-            tool_name: "Bash",
-            budget_path: budget_path.to_str().unwrap(),
-            circuit_path: circuit_path.to_str().unwrap(),
-            max_loop_tokens: 50_000,
-            max_attempts: 5,
-            cooldown_seconds: 60,
-            log_file: log_path.to_str().unwrap(),
-            fast_tier_model: "claude-haiku-4-5-20251001",
-        };
-
-        let code = run_critical_section(&params);
-        assert_eq!(
-            code, 2,
-            "circuit-trigger must return exit 2 (deny), not {code}"
-        );
-
-        std::fs::remove_dir_all(&dir).ok();
-    }
-}
+mod tests;
