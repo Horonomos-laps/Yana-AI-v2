@@ -3,6 +3,7 @@
 
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
+use yana_guard::evidence::{self, EvidenceAction};
 use yana_guard::guard::{dispatch, GuardAction};
 use yana_guard::{audit, install};
 
@@ -21,6 +22,11 @@ struct Cli {
 enum Action {
     #[command(flatten)]
     Guard(GuardAction),
+    /// Signed receipts: run a command and sign its output, or verify a receipt with a public key.
+    Evidence {
+        #[command(subcommand)]
+        action: EvidenceAction,
+    },
     /// PostToolUse hook: append the tool call to the hash-chained audit log. Never blocks.
     AuditLog,
     /// Check the audit log chain. Exit 0 intact, 1 broken, 2 log missing or unreadable.
@@ -58,6 +64,7 @@ enum Action {
 fn main() {
     match Cli::parse().action {
         Action::Guard(action) => dispatch(action),
+        Action::Evidence { action } => evidence::dispatch(action),
         Action::AuditLog => std::process::exit(audit::cmd_audit_log()),
         Action::AuditVerify { log } => std::process::exit(audit::cmd_audit_verify(log)),
         Action::Install {

@@ -144,3 +144,49 @@ fn install_refuses_a_broken_settings_file_with_exit_2() {
     assert!(err.contains("left unchanged"), "{err}");
     assert_eq!(std::fs::read_to_string(&settings).expect("read"), "{broken");
 }
+
+/// Run `yana-guard` with its signing key kept in `state`, a folder outside the working folder.
+fn signing(state: &std::path::Path, work: &std::path::Path, args: &[&str]) -> (i32, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_yana-guard"))
+        .args(args)
+        .current_dir(work)
+        .env("YANA_STATE_DIR", state)
+        .output()
+        .expect("run yana-guard");
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+    )
+}
+
+#[test]
+fn evidence_receipts_verify_and_a_changed_output_is_caught() {
+    let state = tempfile::tempdir().expect("state dir");
+    let work = tempfile::tempdir().expect("work dir");
+    let (_, public) = signing(state.path(), work.path(), &["evidence", "public-key"]);
+    let key_file = work.path().join("public.key");
+    std::fs::write(&key_file, &public).expect("write key");
+    let key = key_file.to_str().expect("utf-8 path");
+
+    let (code, signed) = signing(
+        state.path(),
+        work.path(),
+        &["evidence", "run", "echo", "tests passed: 12/12"],
+    );
+    assert_eq!(code, 0);
+    let receipt = work.path().join("out.txt");
+    std::fs::write(&receipt, &signed).expect("write receipt");
+    let path = receipt.to_str().expect("utf-8 path");
+    let verify = |p: &str| {
+        signing(
+            state.path(),
+            work.path(),
+            &["evidence", "verify", "--public-key", key, "--receipt", p],
+        )
+        .0
+    };
+    assert_eq!(verify(path), 0, "a genuine receipt must verify");
+
+    std::fs::write(&receipt, signed.replace("12/12", "99/99")).expect("alter");
+    assert_eq!(verify(path), 2, "an altered output must be refused");
+}
