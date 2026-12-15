@@ -53,7 +53,7 @@ pub fn estimate_tokens(chars: usize) -> usize {
     (chars as f64 / CHARS_PER_TOKEN).ceil() as usize
 }
 
-fn listing_chars(name: &str, description: &str) -> usize {
+pub(super) fn listing_chars(name: &str, description: &str) -> usize {
     name.chars().count() + description.chars().count() + LISTING_OVERHEAD_CHARS
 }
 
