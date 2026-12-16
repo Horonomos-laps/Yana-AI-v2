@@ -1,8 +1,12 @@
 use anyhow::Result;
 use clap::Subcommand;
-use regex::Regex;
 use std::collections::HashMap;
 use std::path::Path;
+
+use tokens::{extract_css, extract_tokens, print_tokens, tokens_to_markdown};
+
+mod fetch;
+mod tokens;
 
 const DESIGN_DIR: &str = ".yana-ai/design";
 const DESIGN_FILE: &str = "design-context.json";
@@ -125,10 +129,6 @@ fn validate_relative_path(path: &str, label: &str) -> Result<()> {
     }
     Ok(())
 }
-
-mod fetch;
-#[cfg(test)]
-mod ip_tests;
 
 /// BUG FIX (Workstream A stabilization doc, Section 15-21 — SSRF network
 /// caller inventory): this is a second, independent SSRF guard from
@@ -255,25 +255,6 @@ fn fetch_source(source: &str) -> Result<String> {
     }
 }
 
-fn extract_css(html: &str) -> String {
-    let mut css = String::new();
-    // Inline <style> blocks
-    let style_re = Regex::new(r"(?s)<style[^>]*>(.*?)</style>").unwrap();
-    for cap in style_re.captures_iter(html) {
-        css.push_str(&cap[1]);
-        css.push('\n');
-    }
-    // Inline style= attributes
-    let attr_re = Regex::new(r#"style="([^"]+)""#).unwrap();
-    for cap in attr_re.captures_iter(html) {
-        css.push_str(&cap[1]);
-        css.push(';');
-    }
-    css
-}
-
-// ── Token extraction ─────────────────────────────────────────────────────────
-
 #[derive(Debug, serde::Serialize, serde::Deserialize, Default)]
 pub struct DesignTokens {
     pub source: String,
@@ -286,241 +267,8 @@ pub struct DesignTokens {
     pub css_vars: HashMap<String, String>,
 }
 
-fn extract_tokens(css: &str, html: &str) -> DesignTokens {
-    let combined = format!("{}\n{}", css, html);
-    DesignTokens {
-        source: String::new(),
-        colors: unique(extract_colors(&combined)),
-        fonts: unique(extract_fonts(&combined)),
-        font_sizes: unique(extract_font_sizes(css)),
-        spacing: unique(extract_spacing(css)),
-        border_radius: unique(extract_border_radius(css)),
-        shadows: unique(extract_shadows(css)),
-        css_vars: extract_css_vars(css),
-    }
-}
-
-fn extract_colors(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    // hex
-    let hex = Regex::new(r"#([0-9A-Fa-f]{3,8})\b").unwrap();
-    for cap in hex.captures_iter(text) {
-        out.push(format!("#{}", &cap[1]));
-    }
-    // hsl/rgb
-    let func = Regex::new(r"(?i)(hsl|rgb)a?\([^)]{3,40}\)").unwrap();
-    for cap in func.captures_iter(text) {
-        out.push(cap[0].trim().to_string());
-    }
-    out
-}
-
-fn extract_fonts(text: &str) -> Vec<String> {
-    let re = Regex::new(r#"font-family\s*:\s*([^;}"]+)"#).unwrap();
-    let mut out = Vec::new();
-    for cap in re.captures_iter(text) {
-        for f in cap[1].split(',') {
-            let clean = f.trim().trim_matches(|c| c == '\'' || c == '"').to_string();
-            if !clean.is_empty() && clean != "inherit" && clean != "sans-serif" && clean != "serif"
-            {
-                out.push(clean);
-            }
-        }
-    }
-    out
-}
-
-fn extract_font_sizes(css: &str) -> Vec<String> {
-    let re = Regex::new(r"font-size\s*:\s*([^;}\s]+)").unwrap();
-    re.captures_iter(css).map(|c| c[1].to_string()).collect()
-}
-
-fn extract_spacing(css: &str) -> Vec<String> {
-    let re = Regex::new(r"(?:margin|padding)\s*:\s*([^;}{]+)").unwrap();
-    re.captures_iter(css)
-        .map(|c| c[1].trim().to_string())
-        .take(20)
-        .collect()
-}
-
-fn extract_border_radius(css: &str) -> Vec<String> {
-    let re = Regex::new(r"border-radius\s*:\s*([^;}{]+)").unwrap();
-    re.captures_iter(css)
-        .map(|c| c[1].trim().to_string())
-        .collect()
-}
-
-fn extract_shadows(css: &str) -> Vec<String> {
-    let re = Regex::new(r"(?:box|text)-shadow\s*:\s*([^;}{]+)").unwrap();
-    re.captures_iter(css)
-        .map(|c| c[1].trim().to_string())
-        .collect()
-}
-
-fn extract_css_vars(css: &str) -> HashMap<String, String> {
-    let re = Regex::new(r"--([\w-]+)\s*:\s*([^;}\n]+)").unwrap();
-    let mut map = HashMap::new();
-    for cap in re.captures_iter(css) {
-        map.insert(format!("--{}", cap[1].trim()), cap[2].trim().to_string());
-    }
-    map
-}
-
-fn unique(mut v: Vec<String>) -> Vec<String> {
-    let mut seen = std::collections::HashSet::new();
-    v.retain(|s| seen.insert(s.clone()));
-    v
-}
-
-// ── Render ────────────────────────────────────────────────────────────────────
-
-fn print_tokens(t: &DesignTokens) {
-    println!("\n  Design Tokens\n");
-    if !t.colors.is_empty() {
-        println!("  Colors ({}):", t.colors.len());
-        for c in t.colors.iter().take(12) {
-            println!("    {}", c);
-        }
-    }
-    if !t.fonts.is_empty() {
-        println!("\n  Fonts: {}", t.fonts.join(", "));
-    }
-    if !t.font_sizes.is_empty() {
-        println!(
-            "  Font sizes: {}",
-            t.font_sizes
-                .iter()
-                .take(8)
-                .cloned()
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
-    }
-    if !t.border_radius.is_empty() {
-        println!(
-            "  Border radius: {}",
-            t.border_radius
-                .iter()
-                .take(6)
-                .cloned()
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
-    }
-    if !t.css_vars.is_empty() {
-        println!("\n  CSS Variables ({}):", t.css_vars.len());
-        let mut vars: Vec<_> = t.css_vars.iter().collect();
-        vars.sort_by(|a, b| a.0.cmp(b.0));
-        for (k, v) in vars.iter().take(15) {
-            println!("    {}: {}", k, v);
-        }
-        if t.css_vars.len() > 15 {
-            println!("    … and {} more", t.css_vars.len() - 15);
-        }
-    }
-    println!();
-}
-
-fn tokens_to_markdown(t: &DesignTokens) -> String {
-    let mut md = String::from("# Design Context\n\n");
-    md.push_str("> Auto-extracted by `yana-rt design extract`\n\n");
-
-    if !t.colors.is_empty() {
-        md.push_str("## Colors\n\n");
-        for c in &t.colors {
-            md.push_str(&format!("- `{}`\n", c));
-        }
-        md.push('\n');
-    }
-    if !t.fonts.is_empty() {
-        md.push_str(&format!(
-            "## Typography\n\n**Fonts:** {}\n\n",
-            t.fonts.join(", ")
-        ));
-    }
-    if !t.font_sizes.is_empty() {
-        md.push_str(&format!("**Font sizes:** {}\n\n", t.font_sizes.join(", ")));
-    }
-    if !t.border_radius.is_empty() {
-        md.push_str(&format!(
-            "## Border Radius\n\n{}\n\n",
-            t.border_radius.join(", ")
-        ));
-    }
-    if !t.shadows.is_empty() {
-        md.push_str("## Shadows\n\n");
-        for s in &t.shadows {
-            md.push_str(&format!("- `{}`\n", s));
-        }
-        md.push('\n');
-    }
-    if !t.css_vars.is_empty() {
-        md.push_str("## CSS Variables\n\n```css\n:root {\n");
-        let mut vars: Vec<_> = t.css_vars.iter().collect();
-        vars.sort_by(|a, b| a.0.cmp(b.0));
-        for (k, v) in &vars {
-            md.push_str(&format!("  {}: {};\n", k, v));
-        }
-        md.push_str("}\n```\n");
-    }
-    md
-}
+#[cfg(test)]
+mod tests;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn cgnat_range_is_blocked_alibaba_cloud_metadata_included() {
-        // REPRODUCTION: before this fix, is_private_ip returned false for
-        // this exact address -- confirmed live against the pre-fix code.
-        assert!(is_private_ip("100.100.100.200".parse().unwrap()));
-        // Boundary check: the whole /10 block, not just the one known IP.
-        assert!(is_private_ip("100.64.0.0".parse().unwrap()));
-        assert!(is_private_ip("100.127.255.255".parse().unwrap()));
-        // Just outside the block on both sides must NOT be flagged.
-        assert!(!is_private_ip("100.63.255.255".parse().unwrap()));
-        assert!(!is_private_ip("100.128.0.0".parse().unwrap()));
-    }
-
-    #[test]
-    fn rfc1918_loopback_and_link_local_ipv4_still_blocked() {
-        assert!(is_private_ip("127.0.0.1".parse().unwrap()));
-        assert!(is_private_ip("10.0.0.1".parse().unwrap()));
-        assert!(is_private_ip("172.16.0.1".parse().unwrap()));
-        assert!(is_private_ip("192.168.1.1".parse().unwrap()));
-        assert!(is_private_ip("169.254.1.1".parse().unwrap()));
-        assert!(is_private_ip("0.0.0.0".parse().unwrap()));
-    }
-
-    #[test]
-    fn genuinely_public_ipv4_is_not_blocked() {
-        assert!(!is_private_ip("8.8.8.8".parse().unwrap()));
-        assert!(!is_private_ip("1.1.1.1".parse().unwrap()));
-    }
-
-    #[test]
-    fn ipv6_loopback_unique_local_and_link_local_are_blocked() {
-        assert!(is_private_ip("::1".parse().unwrap()));
-        assert!(is_private_ip("fc00::1".parse().unwrap()));
-        assert!(is_private_ip("fd12:3456::1".parse().unwrap()));
-        assert!(is_private_ip("fe80::1".parse().unwrap()));
-    }
-
-    #[test]
-    fn ipv4_mapped_ipv6_cgnat_bypass_is_blocked() {
-        // REPRODUCTION: before this fix, an IPv4-mapped IPv6 literal
-        // wasn't unwrapped at all -- ::ffff:100.100.100.200 classified as
-        // "not loopback, not unspecified" and passed straight through,
-        // even after the plain-IPv4 CGNAT fix, since the V6 match arm
-        // never looked at the embedded V4 address.
-        assert!(is_private_ip("::ffff:100.100.100.200".parse().unwrap()));
-        assert!(is_private_ip("::ffff:127.0.0.1".parse().unwrap()));
-        assert!(!is_private_ip("::ffff:8.8.8.8".parse().unwrap()));
-    }
-
-    #[test]
-    fn genuinely_public_ipv6_is_not_blocked() {
-        assert!(!is_private_ip("2606:4700:4700::1111".parse().unwrap())); // Cloudflare DNS
-    }
-}
+mod ip_tests;
