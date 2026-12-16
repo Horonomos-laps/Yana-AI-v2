@@ -20,6 +20,11 @@ fn only_https_urls_with_a_host_pass() {
 }
 
 #[test]
+fn probe_rejects_plain_http_before_any_network_request() {
+    assert!(public_https_host("http://example.com/claim").is_err());
+}
+
+#[test]
 fn public_literal_addresses_pass_and_are_returned_as_the_host() {
     assert_eq!(
         public_https_host("https://8.8.8.8/claim").unwrap(),
