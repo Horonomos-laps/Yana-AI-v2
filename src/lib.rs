@@ -12,5 +12,6 @@ pub mod harness;
 pub mod hunt;
 pub mod install;
 pub mod map;
+pub mod observability;
 pub mod research;
 pub mod route;

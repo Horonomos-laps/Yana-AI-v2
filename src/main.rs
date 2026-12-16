@@ -11,6 +11,7 @@ use yana_guard::guard::{dispatch, GuardAction};
 use yana_guard::harness::{self, HarnessAction};
 use yana_guard::hunt::{self, HuntAction};
 use yana_guard::map::{self, MapAction};
+use yana_guard::observability::{self, ObservabilityAction};
 use yana_guard::research::{self, ResearchAction};
 use yana_guard::route::{self, RouteAction};
 use yana_guard::{audit, install};
@@ -39,6 +40,11 @@ enum Action {
     Harness {
         #[command(subcommand)]
         action: HarnessAction,
+    },
+    /// Tool-call activity summarised from the audit log (read-only).
+    Observability {
+        #[command(subcommand)]
+        action: ObservabilityAction,
     },
     /// Decide whether a task may go to a cloud model or must stay local, by how sensitive it looks.
     Route {
@@ -114,6 +120,14 @@ fn main() {
         Action::Guard(action) => dispatch(action),
         Action::Evidence { action } => evidence::dispatch(action),
         Action::Harness { action } => std::process::exit(harness::dispatch(action)),
+        Action::Observability { action } => match action {
+            ObservabilityAction::Show { last, json } => {
+                observability::cmd_observability_show(last, json)
+            }
+            ObservabilityAction::Breakdown { by, last } => {
+                observability::cmd_observability_breakdown(by, last)
+            }
+        },
         Action::Route { action } => route::dispatch(action),
         Action::Design { action } => design::dispatch(action),
         Action::Research { action } => research::dispatch(action),

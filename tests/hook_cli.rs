@@ -231,3 +231,38 @@ fn a_block_gives_the_reason_on_stderr_as_well_as_in_the_json() {
     let (code, out, err) = run_with_stderr(&["destructive"], &bash("ls"));
     assert_eq!((code, out.as_str(), err.as_str()), (ALLOW, "", ""));
 }
+
+#[test]
+fn observability_reads_back_what_the_audit_hook_wrote() {
+    let dir = tempfile::tempdir().expect("project dir");
+    let call = |args: &[&str], payload: &str| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_yana-guard"))
+            .args(args)
+            .current_dir(dir.path())
+            .env("CLAUDE_PROJECT_DIR", dir.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("start yana-guard");
+        child
+            .stdin
+            .take()
+            .expect("stdin")
+            .write_all(payload.as_bytes())
+            .expect("write payload");
+        let out = child.wait_with_output().expect("wait");
+        (
+            out.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+        )
+    };
+    for tool in ["Bash", "Bash", "Write"] {
+        let payload = serde_json::json!({"tool_name": tool, "tool_input": {"command": "ls"}});
+        assert_eq!(call(&["audit-log"], &payload.to_string()).0, ALLOW);
+    }
+    let (code, out) = call(&["observability", "breakdown", "tool"], "");
+    assert_eq!(code, ALLOW);
+    assert!(out.contains("Bash") && out.contains("Write"), "{out}");
+    assert!(out.contains("TOTAL") && out.contains('3'), "{out}");
+}
