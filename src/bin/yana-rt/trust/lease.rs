@@ -1,4 +1,5 @@
 mod cli;
+mod revoke;
 
 pub(crate) use cli::LeaseAction;
 
@@ -8,10 +9,12 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use yana_guard::flock_v1;
+
+const LOCK_KEY: &str = "key:lease-store";
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct Lease {
@@ -64,53 +67,92 @@ impl<'a> LeaseStore<'a> {
     }
 
     pub(super) fn revoke(&self, id: &str) -> Result<()> {
-        flock_v1::with_lock("key:lease-store", self.root, lease_lock_timeout(), || {
-            // Re-read inside the lock so a pre-lock snapshot cannot overwrite other updates.
-            let mut leases = self.list()?;
-            let Some(lease) = leases.iter_mut().find(|lease| lease.id == id) else {
+        flock_v1::with_lock(LOCK_KEY, self.root, lease_lock_timeout(10), || {
+            if !self.revoke_loaded(self.list()?, id)? {
                 bail!("no lease with id '{id}'");
-            };
-            lease.revoked = true;
-            write_leases(&self.file, &leases)
+            }
+            Ok(())
         })
         .context("could not acquire lease store lock")?
+    }
+
+    fn revoke_loaded(&self, mut leases: Vec<Lease>, id: &str) -> Result<bool> {
+        let mut found = false;
+        let mut changed = false;
+        for lease in leases.iter_mut().filter(|lease| lease.id == id) {
+            found = true;
+            changed |= !lease.revoked;
+            lease.revoked = true;
+        }
+        if changed {
+            // Respect a read-only store even when its parent permits atomic replacement.
+            lease_file_options()
+                .write(true)
+                .open(&self.file)
+                .with_context(|| {
+                    format!(
+                        "cannot open lease store {} for writing",
+                        self.file.display()
+                    )
+                })?;
+            write_leases(&self.file, &leases)?;
+        }
+        Ok(found)
     }
 }
 
 fn user_store_file(root: &Path, subdirectory: &str) -> Result<PathBuf> {
-    let dir = record::store_dir()?.join(subdirectory);
+    let dir = root
+        .join(record::store_dir().with_context(|| format!("cannot locate {subdirectory} store"))?)
+        .join(subdirectory);
     let repo = root
         .canonicalize()
         .with_context(|| format!("cannot resolve repository {}", root.display()))?;
+    let hash = format!("{:x}", Sha256::digest(repo.to_string_lossy().as_bytes()));
+    let file = dir.join(format!("{}.json", &hash[..32]));
     // Check the nearest existing ancestor even when the store has yet to be created.
     let mut existing = dir.as_path();
-    while !existing.exists() {
-        existing = existing
-            .parent()
-            .context("the person's store has no existing parent directory")?;
+    loop {
+        match existing.symlink_metadata() {
+            Ok(_) => break,
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                existing = existing.parent().with_context(|| {
+                    format!(
+                        "the person's store has no existing parent directory: {}",
+                        file.display()
+                    )
+                })?;
+            }
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("cannot inspect lease store {}", file.display()));
+            }
+        }
     }
     let resolved = existing
         .canonicalize()
-        .with_context(|| format!("cannot resolve {}", existing.display()))?;
+        .with_context(|| format!("cannot resolve lease store {}", file.display()))?;
     if resolved.starts_with(&repo) {
-        bail!("the person's store must be outside the repository");
+        bail!(
+            "the person's store must be outside the repository: {}",
+            file.display()
+        );
     }
-    let hash = format!("{:x}", Sha256::digest(repo.to_string_lossy().as_bytes()));
-    Ok(dir.join(format!("{}.json", &hash[..32])))
+    Ok(file)
 }
 
-fn lease_lock_timeout() -> Duration {
+fn lease_lock_timeout(default_seconds: u64) -> Duration {
     let seconds = std::env::var("YANA_LEASE_LOCK_TIMEOUT_SECS")
         .ok()
         .and_then(|value| value.parse().ok())
-        .unwrap_or(10);
+        .unwrap_or(default_seconds);
     Duration::from_secs(seconds)
 }
 
 fn read_leases(path: &Path) -> Result<Vec<Lease>> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => {
             return Err(error)
                 .with_context(|| format!("cannot inspect lease store {}", path.display()));
@@ -119,15 +161,12 @@ fn read_leases(path: &Path) -> Result<Vec<Lease>> {
     if !metadata.is_file() {
         bail!("lease store must be a regular file: {}", path.display());
     }
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
     let read_error = || format!("cannot read lease store {}", path.display());
-    let mut file = options.open(path).with_context(read_error)?;
+    let mut file = match lease_file_options().read(true).open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error).with_context(read_error),
+    };
     if !file.metadata().with_context(read_error)?.is_file() {
         bail!("lease store must be a regular file: {}", path.display());
     }
@@ -137,12 +176,21 @@ fn read_leases(path: &Path) -> Result<Vec<Lease>> {
         .with_context(|| format!("lease store is invalid JSON: {}", path.display()))
 }
 
+fn lease_file_options() -> OpenOptions {
+    #[allow(unused_mut)]
+    let mut options = OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    options
+}
+
 fn write_leases(path: &Path, leases: &[Lease]) -> Result<()> {
-    let parent = path.parent().expect("lease store path has parent");
-    fs::create_dir_all(parent)
-        .with_context(|| format!("cannot create lease store directory {}", parent.display()))?;
     let temporary = path.with_extension(format!("json.tmp.{}", uuid::Uuid::new_v4()));
-    let bytes = serde_json::to_vec_pretty(leases)?;
+    let bytes = serde_json::to_vec_pretty(leases)
+        .with_context(|| format!("cannot serialize lease store {}", path.display()))?;
     let write_error = || format!("cannot write temporary lease store {}", temporary.display());
     let mut file = OpenOptions::new()
         .write(true)

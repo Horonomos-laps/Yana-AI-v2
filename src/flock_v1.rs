@@ -15,7 +15,7 @@ mod marker;
 
 pub use acquire::acquire;
 use anyhow::{bail, Context, Result};
-pub use marker::{prepare_locking, protocol_is_active};
+pub use marker::{prepare_locking, protocol_is_active, MissingProtocolMarker};
 use sha2::{Digest, Sha256};
 use std::fs::File;
 #[cfg(unix)]

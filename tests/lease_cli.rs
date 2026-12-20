@@ -4,6 +4,8 @@
 mod list;
 #[path = "lease_cli/revoke.rs"]
 mod revoke;
+#[path = "lease_cli/revoke_lock.rs"]
+mod revoke_lock;
 
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -146,7 +148,10 @@ fn success(output: &Output, expected: &str) {
 fn failure(output: &Output) -> &str {
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert!(output.stdout.is_empty(), "{output:?}");
-    std::str::from_utf8(&output.stderr).unwrap()
+    let error = std::str::from_utf8(&output.stderr).unwrap();
+    assert!(!error.contains("flock-v1"), "{error}");
+    assert!(!error.contains("--personal"), "{error}");
+    error
 }
 
 #[test]
