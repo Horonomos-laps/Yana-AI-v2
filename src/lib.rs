@@ -13,5 +13,6 @@ pub mod hunt;
 pub mod install;
 pub mod map;
 pub mod observability;
+pub mod provider_catalog;
 pub mod research;
 pub mod route;

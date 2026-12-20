@@ -27,3 +27,7 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Test
         run: cargo test --locked
+      - name: Lint yana-rt
+        run: cargo clippy --locked --all-targets --features yana-rt -- -D warnings
+      - name: Test yana-rt
+        run: cargo test --locked --features yana-rt

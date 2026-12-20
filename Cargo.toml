@@ -2,6 +2,7 @@
 name = "yana-guard"
 version = "0.1.0"
 edition = "2021"
+default-run = "yana-guard"
 description = "Command and path guards for AI coding agents (core of the Yana AI redesign)"
 license = "Apache-2.0"
 repository = "https://github.com/Horonomos-laps/Yana-AI-v2"
@@ -9,6 +10,14 @@ repository = "https://github.com/Horonomos-laps/Yana-AI-v2"
 [lib]
 name = "yana_guard"
 path = "src/lib.rs"
+
+[[bin]]
+name = "yana-rt"
+path = "src/bin/yana-rt.rs"
+required-features = ["yana-rt"]
+
+[features]
+yana-rt = ["dep:security-framework"]
 
 [dependencies]
 serde      = { version = "1", features = ["derive"] }
@@ -30,6 +39,9 @@ getrandom  = "0.3"
 uuid       = { version = "1", features = ["v4"] }
 ureq       = { version = "3", features = ["json"] }
 url        = "2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = { version = "=3.7.0", optional = true }
 
 [dev-dependencies]
 tempfile = "3"
