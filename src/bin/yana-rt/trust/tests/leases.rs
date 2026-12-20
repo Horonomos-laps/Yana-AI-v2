@@ -154,14 +154,78 @@ fn a_non_regular_lease_store_leaves_the_existing_record_unchanged() {
 #[test]
 fn a_missing_protocol_marker_blocks_revocation_only_if_a_lease_needs_it() {
     let fx = Fixture::new();
+    let marker = fx.root.join(flock_v1::PROTOCOL_FILE);
     assert!(fx.allow(WEB).unwrap(), "no lease file");
+    assert!(!marker.exists());
     write_leases(&fx, &[]);
     revoke(&fx.store, &fx.root, WEB).unwrap();
+    assert!(!marker.exists());
     write_leases(&fx, &[lease(&fx, "mcp", "mcp.call")]);
     assert!(fx.allow(WEB).unwrap(), "no matching lease");
+    assert!(!marker.exists());
     write_leases(&fx, &[lease(&fx, "web", "web.search")]);
     assert!(!fx.allow(WEB).unwrap(), "unchanged hash");
-    assert_lease_failure(&fx, "lease store: could not acquire lease store lock");
+    assert!(!marker.exists());
+
+    let old_library = fx.root.join(".claude/lib/locking.sh");
+    fs::create_dir_all(old_library.parent().unwrap()).unwrap();
+    fs::write(old_library, "# older locking library\n").unwrap();
+    let record = fx.record_path();
+    let leases = lease_path(&fx);
+    let before = [fs::read(&record).unwrap(), fs::read(&leases).unwrap()];
+    let expected = format!(
+        "lease store: could not acquire lease store lock: locking protocol marker is missing. An older Yana install may still be running, or .claude is a link. Stop any older sessions, then write a single line containing 'flock-v1' to {}",
+        marker.display()
+    );
+    fx.rewrite(WEB, "{}");
+    let assert_failure = |result: Result<()>| {
+        let error = result.unwrap_err();
+        assert!(format!("{error:#}").starts_with(&expected), "{error:#}");
+        assert_eq!(fs::read(&record).unwrap(), before[0]);
+        assert_eq!(fs::read(&leases).unwrap(), before[1]);
+    };
+    assert_failure(fx.allow(WEB).map(|_| ()));
+    assert_failure(revoke(&fx.store, &fx.root, WEB));
     assert_eq!(active(&fx, "web.search"), 1);
+    assert!(!marker.exists());
+}
+
+#[test]
+fn only_already_revoked_or_unrelated_leases_create_no_marker() {
+    let fx = Fixture::new();
+    let mut revoked = lease(&fx, "old-web", "web.search");
+    revoked["revoked"] = json!(true);
+    write_leases(&fx, &[revoked, lease(&fx, "mcp", "mcp.call")]);
+    let before = fs::read(lease_path(&fx)).unwrap();
+    assert!(fx.allow(WEB).unwrap());
+    revoke(&fx.store, &fx.root, WEB).unwrap();
     assert!(!fx.root.join(flock_v1::PROTOCOL_FILE).exists());
+    assert_eq!(fs::read(lease_path(&fx)).unwrap(), before);
+}
+
+#[test]
+fn allowing_in_a_clean_project_creates_the_marker_and_revokes_matching_leases() {
+    let fx = Fixture::new();
+    write_leases(&fx, &[lease(&fx, "web", "web.search")]);
+    assert!(fx.allow(WEB).unwrap());
+    assert!(fx.trusted(WEB).is_ok());
+    assert_eq!(active(&fx, "web.search"), 0);
+    assert_eq!(
+        fs::read(fx.root.join(flock_v1::PROTOCOL_FILE)).unwrap(),
+        b"flock-v1\n"
+    );
+}
+
+#[test]
+fn revoking_in_a_clean_project_creates_the_marker_and_revokes_matching_leases() {
+    let fx = Fixture::new();
+    assert!(fx.allow(WEB).unwrap());
+    write_leases(&fx, &[lease(&fx, "web", "web.search")]);
+    revoke(&fx.store, &fx.root, WEB).unwrap();
+    assert!(fx.trusted(WEB).is_err());
+    assert_eq!(active(&fx, "web.search"), 0);
+    assert_eq!(
+        fs::read(fx.root.join(flock_v1::PROTOCOL_FILE)).unwrap(),
+        b"flock-v1\n"
+    );
 }
