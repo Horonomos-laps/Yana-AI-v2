@@ -1,4 +1,6 @@
 use std::str::FromStr;
+#[cfg(target_os = "macos")]
+use std::time::Instant;
 
 use serde_json::Value;
 
@@ -11,15 +13,19 @@ use super::{
     probe::{nvidia_gpus, probe_stdout},
     profile::{CpuProfile, MemoryProfile},
 };
+#[cfg(target_os = "macos")]
+use crate::program::Program;
 
 #[cfg(target_os = "macos")]
-pub(super) fn cpu_profile() -> CpuProfile {
-    let logical_cores = sysctl("hw.logicalcpu")
+pub(super) fn cpu_profile(deadline: Instant) -> CpuProfile {
+    let logical_cores = sysctl("hw.logicalcpu", deadline)
         .as_deref()
         .and_then(parse_number)
         .unwrap_or_else(logical_cores);
-    let physical_cores = sysctl("hw.physicalcpu").as_deref().and_then(parse_number);
-    let vendor = sysctl("machdep.cpu.brand_string")
+    let physical_cores = sysctl("hw.physicalcpu", deadline)
+        .as_deref()
+        .and_then(parse_number);
+    let vendor = sysctl("machdep.cpu.brand_string", deadline)
         .as_deref()
         .and_then(parse_vendor);
     CpuProfile {
@@ -30,8 +36,10 @@ pub(super) fn cpu_profile() -> CpuProfile {
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn memory_profile() -> MemoryProfile {
-    let total_bytes = sysctl("hw.memsize").as_deref().and_then(parse_number);
+pub(super) fn memory_profile(deadline: Instant) -> MemoryProfile {
+    let total_bytes = sysctl("hw.memsize", deadline)
+        .as_deref()
+        .and_then(parse_number);
     let model = if std::env::consts::ARCH == "aarch64" {
         MemoryModelKind::Unified
     } else {
@@ -41,8 +49,8 @@ pub(super) fn memory_profile() -> MemoryProfile {
 }
 
 #[cfg(target_os = "macos")]
-fn sysctl(key: &str) -> Option<String> {
-    probe_stdout("sysctl", &["-n", key])
+fn sysctl(key: &str, deadline: Instant) -> Option<String> {
+    probe_stdout(Program::Sysctl, &["-n", key], deadline)
 }
 
 fn parse_number<T: FromStr>(text: &str) -> Option<T> {
@@ -55,12 +63,16 @@ fn parse_vendor(text: &str) -> Option<String> {
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn accelerator_info() -> Vec<AcceleratorInfo> {
-    nvidia_gpus()
+pub(super) fn accelerator_info(deadline: Instant) -> Vec<AcceleratorInfo> {
+    nvidia_gpus(deadline)
         .unwrap_or_else(|| {
-            probe_stdout("system_profiler", &["SPDisplaysDataType", "-json"])
-                .as_deref()
-                .map_or_else(Vec::new, parse_macos_gpus)
+            probe_stdout(
+                Program::SystemProfiler,
+                &["SPDisplaysDataType", "-json"],
+                deadline,
+            )
+            .as_deref()
+            .map_or_else(Vec::new, parse_macos_gpus)
         })
         .into_iter()
         .map(classify_gpu)

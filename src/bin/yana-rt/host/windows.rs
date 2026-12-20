@@ -1,4 +1,6 @@
 use serde_json::Value;
+#[cfg(target_os = "windows")]
+use std::time::Instant;
 
 #[cfg(target_os = "windows")]
 use super::{
@@ -8,11 +10,13 @@ use super::{
     profile::{AcceleratorInfo, MemoryModelKind, MemoryProfile},
 };
 use super::{gpu::GpuSnapshot, profile::CpuProfile};
+#[cfg(target_os = "windows")]
+use crate::program::Program;
 
 #[cfg(target_os = "windows")]
-pub(super) fn cpu_profile() -> CpuProfile {
+pub(super) fn cpu_profile(deadline: Instant) -> CpuProfile {
     let logical_cores = logical_cores();
-    let output = powershell_stdout("@{cores=(Get-CimInstance Win32_Processor | Measure-Object -Property NumberOfCores -Sum).Sum;name=(Get-CimInstance Win32_Processor | Select-Object -First 1).Name}|ConvertTo-Json -Compress");
+    let output = powershell_stdout("@{cores=(Get-CimInstance Win32_Processor | Measure-Object -Property NumberOfCores -Sum).Sum;name=(Get-CimInstance Win32_Processor | Select-Object -First 1).Name}|ConvertTo-Json -Compress", deadline);
     parse_cpu_profile(output.as_deref().unwrap_or_default(), logical_cores)
 }
 
@@ -38,8 +42,8 @@ fn parse_cpu_profile(text: &str, logical_cores: usize) -> CpuProfile {
 }
 
 #[cfg(target_os = "windows")]
-pub(super) fn memory_profile() -> MemoryProfile {
-    let total_bytes = powershell_stdout("$o=Get-CimInstance Win32_OperatingSystem; @{total=[uint64]$o.TotalVisibleMemorySize*1024;free=[uint64]$o.FreePhysicalMemory*1024}|ConvertTo-Json -Compress")
+pub(super) fn memory_profile(deadline: Instant) -> MemoryProfile {
+    let total_bytes = powershell_stdout("$o=Get-CimInstance Win32_OperatingSystem; @{total=[uint64]$o.TotalVisibleMemorySize*1024;free=[uint64]$o.FreePhysicalMemory*1024}|ConvertTo-Json -Compress", deadline)
         .as_deref()
         .and_then(parse_memory_total);
     MemoryProfile {
@@ -56,10 +60,10 @@ fn parse_memory_total(text: &str) -> Option<u64> {
 }
 
 #[cfg(target_os = "windows")]
-pub(super) fn accelerator_info() -> Vec<AcceleratorInfo> {
-    nvidia_gpus()
+pub(super) fn accelerator_info(deadline: Instant) -> Vec<AcceleratorInfo> {
+    nvidia_gpus(deadline)
         .unwrap_or_else(|| {
-            powershell_stdout("@(Get-CimInstance Win32_VideoController | Select-Object Name,AdapterRAM,AdapterCompatibility)|ConvertTo-Json -Compress")
+            powershell_stdout("@(Get-CimInstance Win32_VideoController | Select-Object Name,AdapterRAM,AdapterCompatibility)|ConvertTo-Json -Compress", deadline)
                 .as_deref()
                 .map_or_else(Vec::new, parse_windows_gpus)
         })
@@ -94,10 +98,11 @@ fn parse_windows_gpus(text: &str) -> Vec<GpuSnapshot> {
 }
 
 #[cfg(target_os = "windows")]
-fn powershell_stdout(script: &str) -> Option<String> {
+fn powershell_stdout(script: &str, deadline: Instant) -> Option<String> {
     probe_stdout(
-        "powershell.exe",
+        Program::PowerShell,
         &["-NoProfile", "-NonInteractive", "-Command", script],
+        deadline,
     )
 }
 

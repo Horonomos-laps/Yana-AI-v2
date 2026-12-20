@@ -31,20 +31,73 @@ fn status_exits_zero_with_parseable_json() {
     json_status(&mut command());
 }
 
+#[cfg(unix)]
+#[test]
+fn status_ignores_a_planted_nvidia_smi() {
+    let mut executed = Vec::new();
+    for path in [".", ":/nonexistent", "/usr/bin:", ""] {
+        let scratch = tempfile::tempdir().unwrap();
+        let mut command = command();
+        planted_program::install(&mut command, scratch.path(), "nvidia-smi");
+        json_status(command.env("PATH", path));
+        if scratch.path().join("ran").exists() {
+            executed.push(path);
+        }
+    }
+    assert!(
+        executed.is_empty(),
+        "planted nvidia-smi ran with PATH {executed:?}"
+    );
+}
+
+#[cfg(unix)]
+#[path = "support/planted_program.rs"]
+mod planted_program;
+
 #[test]
 fn status_exits_zero_with_parseable_json_on_empty_path() {
     let profile = json_status(command().env("PATH", ""));
     #[cfg(target_os = "macos")]
     {
-        assert_eq!(profile["cpu"]["physical_cores"], Value::Null);
-        assert_eq!(profile["cpu"]["vendor"], Value::Null);
-        assert_eq!(profile["memory"]["total_bytes"], Value::Null);
-        assert_eq!(profile["accelerators"], serde_json::json!([]));
+        let number = |text: &str| serde_json::json!(text.parse::<u64>().ok());
+        assert_eq!(
+            profile["cpu"]["physical_cores"],
+            sysctl("hw.physicalcpu", number)
+        );
+        assert_eq!(
+            profile["cpu"]["vendor"],
+            sysctl("machdep.cpu.brand_string", |text| {
+                serde_json::json!((!text.is_empty()).then_some(text))
+            })
+        );
+        assert_eq!(
+            profile["memory"]["total_bytes"],
+            sysctl("hw.memsize", number)
+        );
+        assert_eq!(
+            profile["accelerators"],
+            json_status(&mut command())["accelerators"]
+        );
     }
     assert!(profile["memory"]
         .as_object()
         .unwrap()
         .contains_key("total_bytes"));
+}
+
+#[cfg(target_os = "macos")]
+fn sysctl(key: &str, parse: impl FnOnce(&str) -> Value) -> Value {
+    let output = Command::new("/usr/sbin/sysctl")
+        .args(["-n", key])
+        .env_remove("PATH")
+        .current_dir("/")
+        .output()
+        .unwrap();
+    if output.status.success() {
+        parse(String::from_utf8_lossy(&output.stdout).trim())
+    } else {
+        Value::Null
+    }
 }
 
 #[test]

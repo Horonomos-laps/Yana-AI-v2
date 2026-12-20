@@ -1,8 +1,9 @@
 use super::capabilities::PlatformCapabilities;
 use super::logical_cores;
 use super::profile::{AcceleratorInfo, CpuProfile, MemoryModelKind, MemoryProfile};
+use std::time::Instant;
 
-pub(super) fn cpu_profile() -> CpuProfile {
+pub(super) fn cpu_profile(_deadline: Instant) -> CpuProfile {
     CpuProfile {
         logical_cores: logical_cores(),
         physical_cores: None,
@@ -10,14 +11,14 @@ pub(super) fn cpu_profile() -> CpuProfile {
     }
 }
 
-pub(super) fn memory_profile() -> MemoryProfile {
+pub(super) fn memory_profile(_deadline: Instant) -> MemoryProfile {
     MemoryProfile {
         total_bytes: None,
         model: MemoryModelKind::Unknown,
     }
 }
 
-pub(super) fn accelerator_info() -> Vec<AcceleratorInfo> {
+pub(super) fn accelerator_info(_deadline: Instant) -> Vec<AcceleratorInfo> {
     Vec::new()
 }
 
@@ -32,12 +33,13 @@ mod tests {
 
     #[test]
     fn unsupported_platform_reports_unknown_probe_fields() {
-        let cpu = cpu_profile();
+        let deadline = Instant::now();
+        let cpu = cpu_profile(deadline);
         assert!(cpu.logical_cores >= 1);
         assert_eq!(cpu.physical_cores, None);
         assert_eq!(cpu.vendor, None);
-        assert_eq!(memory_profile().total_bytes, None);
-        assert_eq!(memory_profile().model, MemoryModelKind::Unknown);
+        assert_eq!(memory_profile(deadline).total_bytes, None);
+        assert_eq!(memory_profile(deadline).model, MemoryModelKind::Unknown);
         let capabilities = capabilities();
         assert_eq!(capabilities.native_service_manager, Support::Unknown);
         assert_eq!(capabilities.filesystem_events, Support::Unknown);
@@ -49,6 +51,6 @@ mod tests {
 
     #[test]
     fn unsupported_platform_reports_no_accelerators() {
-        assert!(accelerator_info().is_empty());
+        assert!(accelerator_info(Instant::now()).is_empty());
     }
 }
