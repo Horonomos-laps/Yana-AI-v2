@@ -1,4 +1,5 @@
 use std::process::ExitCode;
+use std::time::Duration;
 
 use clap::{error::ErrorKind, Parser, Subcommand};
 
@@ -10,12 +11,16 @@ mod host;
 mod key_store;
 #[path = "yana-rt/presence.rs"]
 mod presence;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+#[path = "yana-rt/program.rs"]
+mod program;
 #[path = "yana-rt/removal_record.rs"]
 mod removal_record;
 #[path = "yana-rt/trust/mod.rs"]
 mod trust;
 
 const AGENT_CHILD_ENV: &str = "YANA_AGENT_CHILD";
+const STATUS_TIMEOUT: Duration = Duration::from_millis(3800);
 
 fn inside_agent_command() -> bool {
     std::env::var_os(AGENT_CHILD_ENV).is_some()

@@ -1,4 +1,8 @@
-#[cfg(any(test, target_os = "linux", target_os = "windows"))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "windows",
+    all(test, target_os = "macos")
+))]
 #[path = "presence/command.rs"]
 mod command;
 
@@ -13,8 +17,18 @@ pub(crate) fn environment_present(name: &str) -> bool {
     std::env::var(name).is_ok_and(|value| !value.is_empty())
 }
 
+pub(crate) fn native_lookup() -> impl Fn(&'static str) -> NativePresence {
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    {
+        let deadline = std::time::Instant::now() + crate::STATUS_TIMEOUT;
+        move |account| command::lookup(account, deadline)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    native_presence
+}
+
 #[cfg(target_os = "macos")]
-pub(crate) fn native_presence(account: &'static str) -> NativePresence {
+fn native_presence(account: &'static str) -> NativePresence {
     let (send, receive) = std::sync::mpsc::channel();
     let worker = std::thread::Builder::new().spawn(move || {
         let _ = send.send(keychain_presence(account));
@@ -45,18 +59,8 @@ fn keychain_presence(account: &str) -> NativePresence {
     }
 }
 
-#[cfg(target_os = "linux")]
-pub(crate) fn native_presence(account: &str) -> NativePresence {
-    command::probe(command::linux_lookup(account), command::TIMEOUT)
-}
-
-#[cfg(target_os = "windows")]
-pub(crate) fn native_presence(account: &str) -> NativePresence {
-    command::probe(command::windows_lookup(account), command::TIMEOUT)
-}
-
 #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-pub(crate) fn native_presence(_account: &str) -> NativePresence {
+fn native_presence(_account: &str) -> NativePresence {
     NativePresence::Absent
 }
 

@@ -1,4 +1,8 @@
 use super::gpu::GpuSnapshot;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+use crate::program::Program;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+use std::time::{Duration, Instant};
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod command;
@@ -6,13 +10,14 @@ mod command;
 pub(super) use command::probe_stdout;
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-pub(super) fn nvidia_gpus() -> Option<Vec<GpuSnapshot>> {
+pub(super) fn nvidia_gpus(deadline: Instant) -> Option<Vec<GpuSnapshot>> {
     let stdout = probe_stdout(
-        "nvidia-smi",
+        Program::NvidiaSmi,
         &[
             "--query-gpu=name,utilization.gpu,memory.total,memory.used",
             "--format=csv,noheader,nounits",
         ],
+        deadline.min(Instant::now() + Duration::from_millis(1500)),
     )?;
     parse_nvidia_gpus(&stdout)
 }

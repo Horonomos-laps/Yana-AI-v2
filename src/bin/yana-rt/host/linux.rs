@@ -9,10 +9,10 @@ use super::{
     profile::{AcceleratorInfo, CpuProfile, MemoryModelKind, MemoryProfile},
 };
 #[cfg(target_os = "linux")]
-use std::{fs, path::Path};
+use std::{fs, path::Path, time::Instant};
 
 #[cfg(target_os = "linux")]
-pub(super) fn cpu_profile() -> CpuProfile {
+pub(super) fn cpu_profile(_deadline: Instant) -> CpuProfile {
     let logical_cores = logical_cores();
     let cpuinfo = fs::read_to_string("/proc/cpuinfo").ok();
     let physical_cores = cpuinfo.as_deref().and_then(parse_physical_cores);
@@ -63,7 +63,7 @@ fn parse_vendor(text: &str) -> Option<String> {
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn memory_profile() -> MemoryProfile {
+pub(super) fn memory_profile(_deadline: Instant) -> MemoryProfile {
     let total_bytes = fs::read_to_string("/proc/meminfo")
         .ok()
         .and_then(|text| parse_proc_meminfo(&text))
@@ -88,8 +88,8 @@ fn parse_proc_meminfo(text: &str) -> Option<(u64, u64)> {
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn accelerator_info() -> Vec<AcceleratorInfo> {
-    nvidia_gpus()
+pub(super) fn accelerator_info(deadline: Instant) -> Vec<AcceleratorInfo> {
+    nvidia_gpus(deadline)
         .unwrap_or_else(platform_gpus)
         .into_iter()
         .map(AcceleratorInfo::from)
