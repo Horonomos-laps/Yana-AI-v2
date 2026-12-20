@@ -1,50 +1,7 @@
-use std::cell::RefCell;
-use std::collections::HashMap;
 use std::path::Path;
 
+use super::test_store::Fake;
 use super::*;
-
-#[derive(Default)]
-struct Fake {
-    items: RefCell<HashMap<String, String>>,
-    changes: RefCell<Vec<String>>,
-    fail_set: bool,
-}
-
-impl Fake {
-    fn with(account: &str, value: &str) -> Self {
-        let fake = Self::default();
-        fake.items.borrow_mut().insert(account.into(), value.into());
-        fake
-    }
-}
-
-impl KeyStore for Fake {
-    fn set(&self, account: &str, value: &str) -> Result<()> {
-        self.changes.borrow_mut().push(format!("set {account}"));
-        if self.fail_set {
-            bail!("locked");
-        }
-        self.items.borrow_mut().insert(account.into(), value.into());
-        Ok(())
-    }
-
-    fn add(&self, account: &str, value: &str) -> Result<bool> {
-        let mut items = self.items.borrow_mut();
-        if items.contains_key(account) {
-            return Ok(false);
-        }
-        self.changes.borrow_mut().push(format!("add {account}"));
-        items.insert(account.into(), value.into());
-        Ok(true)
-    }
-
-    fn remove(&self, account: &str) -> Result<()> {
-        self.changes.borrow_mut().push(format!("remove {account}"));
-        self.items.borrow_mut().remove(account);
-        Ok(())
-    }
-}
 
 fn save(provider: &str, mut input: &[u8], store: &Fake, file: &Path) -> Result<u8> {
     set(provider, false, false, &mut input, store, || {

@@ -49,6 +49,13 @@ enum CredentialAction {
         #[arg(hide = true, trailing_var_arg = true, allow_hyphen_values = true)]
         extra: Vec<String>,
     },
+    /// Print a provider's model list, fetched with its stored key
+    Models {
+        /// Provider ID from the catalog
+        provider: String,
+        #[arg(hide = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        extra: Vec<String>,
+    },
     /// Remove a stored provider key.
     Remove {
         provider: String,
@@ -65,6 +72,7 @@ fn parse_cli() -> Cli {
             // An unexpected argument could be a credential typed by mistake.
             eprintln!("Usage: yana-rt os credential status [--json]");
             eprintln!("       yana-rt os credential set [--if-absent] <provider>");
+            eprintln!("       yana-rt os credential models <provider>");
             eprintln!("       yana-rt os credential remove <provider>");
             std::process::exit(2);
         }
@@ -84,6 +92,9 @@ fn main() -> ExitCode {
             provider,
             extra,
         } => key_store::cmd_set(&provider, if_absent, &extra),
+        CredentialAction::Models { provider, extra } => {
+            key_store::models::cmd_models(&provider, &extra).map(|()| ExitCode::SUCCESS)
+        }
         CredentialAction::Remove { provider, extra } => {
             key_store::cmd_remove(&provider, &extra).map(|()| ExitCode::SUCCESS)
         }

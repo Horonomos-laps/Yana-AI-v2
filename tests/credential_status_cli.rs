@@ -27,7 +27,7 @@ fn status_help_lists_the_json_flag() {
 
 #[test]
 fn unsupported_commands_and_extra_arguments_do_not_echo_input() {
-    for action in ["models", "status"] {
+    for action in ["unknown", "status"] {
         let result = command()
             .args(["os", "credential", action, TEST_VALUE])
             .output()
