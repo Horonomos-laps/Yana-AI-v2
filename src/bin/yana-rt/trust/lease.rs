@@ -1,6 +1,12 @@
+mod cli;
+
+pub(crate) use cli::LeaseAction;
+
+use super::record;
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -38,6 +44,21 @@ impl<'a> LeaseStore<'a> {
         }
     }
 
+    fn for_human_grants(root: &'a Path) -> Result<Self> {
+        Self::for_user_store(root, "human-grants")
+    }
+
+    fn for_app_grants(root: &'a Path) -> Result<Self> {
+        Self::for_user_store(root, "app-grants")
+    }
+
+    fn for_user_store(root: &'a Path, subdirectory: &str) -> Result<Self> {
+        Ok(Self {
+            root,
+            file: user_store_file(root, subdirectory)?,
+        })
+    }
+
     pub(super) fn list(&self) -> Result<Vec<Lease>> {
         read_leases(&self.file)
     }
@@ -54,6 +75,28 @@ impl<'a> LeaseStore<'a> {
         })
         .context("could not acquire lease store lock")?
     }
+}
+
+fn user_store_file(root: &Path, subdirectory: &str) -> Result<PathBuf> {
+    let dir = record::store_dir()?.join(subdirectory);
+    let repo = root
+        .canonicalize()
+        .with_context(|| format!("cannot resolve repository {}", root.display()))?;
+    // Check the nearest existing ancestor even when the store has yet to be created.
+    let mut existing = dir.as_path();
+    while !existing.exists() {
+        existing = existing
+            .parent()
+            .context("the person's store has no existing parent directory")?;
+    }
+    let resolved = existing
+        .canonicalize()
+        .with_context(|| format!("cannot resolve {}", existing.display()))?;
+    if resolved.starts_with(&repo) {
+        bail!("the person's store must be outside the repository");
+    }
+    let hash = format!("{:x}", Sha256::digest(repo.to_string_lossy().as_bytes()));
+    Ok(dir.join(format!("{}.json", &hash[..32])))
 }
 
 fn lease_lock_timeout() -> Duration {
