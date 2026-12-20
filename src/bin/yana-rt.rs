@@ -10,9 +10,20 @@ mod key_store;
 mod presence;
 #[path = "yana-rt/removal_record.rs"]
 mod removal_record;
+#[path = "yana-rt/trust/mod.rs"]
+mod trust;
+
+const AGENT_CHILD_ENV: &str = "YANA_AGENT_CHILD";
+
+fn inside_agent_command() -> bool {
+    std::env::var_os(AGENT_CHILD_ENV).is_some()
+}
 
 #[derive(Parser)]
-#[command(name = "yana-rt", about = "Manage Yana runtime credentials")]
+#[command(
+    name = "yana-rt",
+    about = "Manage Yana runtime credentials and configuration trust"
+)]
 struct Cli {
     #[command(subcommand)]
     action: Action,
@@ -23,6 +34,11 @@ enum Action {
     Os {
         #[command(subcommand)]
         action: OsAction,
+    },
+    /// Review and confirm repository-supplied configuration.
+    Trust {
+        #[command(subcommand)]
+        action: trust::TrustAction,
     },
 }
 
@@ -74,16 +90,31 @@ fn parse_cli() -> Cli {
             eprintln!("       yana-rt os credential set [--if-absent] <provider>");
             eprintln!("       yana-rt os credential models <provider>");
             eprintln!("       yana-rt os credential remove <provider>");
+            eprintln!("       yana-rt trust status");
+            eprintln!("       yana-rt trust {{allow|show|revoke}} <kind>");
             std::process::exit(2);
         }
     }
 }
 
 fn main() -> ExitCode {
-    let Action::Os {
-        action: OsAction::Credential { action },
-    } = parse_cli().action;
-    let result = match action {
+    let (command, result) = match parse_cli().action {
+        Action::Os {
+            action: OsAction::Credential { action },
+        } => ("os", run_credential(action)),
+        Action::Trust { action } => ("trust", action.run().map(|()| ExitCode::SUCCESS)),
+    };
+    match result {
+        Ok(code) => code,
+        Err(error) => {
+            eprintln!("[{command}] {error:#}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn run_credential(action: CredentialAction) -> anyhow::Result<ExitCode> {
+    match action {
         CredentialAction::Status { json } => {
             credential::status(json, std::io::stdout().lock()).map(|()| ExitCode::SUCCESS)
         }
@@ -97,13 +128,6 @@ fn main() -> ExitCode {
         }
         CredentialAction::Remove { provider, extra } => {
             key_store::cmd_remove(&provider, &extra).map(|()| ExitCode::SUCCESS)
-        }
-    };
-    match result {
-        Ok(code) => code,
-        Err(error) => {
-            eprintln!("[os] {error:#}");
-            ExitCode::from(2)
         }
     }
 }
