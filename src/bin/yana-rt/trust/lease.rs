@@ -1,0 +1,119 @@
+use anyhow::{bail, Context, Result};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use yana_guard::flock_v1;
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct Lease {
+    pub(super) id: String,
+    subject: String,
+    pub(super) capability: String,
+    repo_root: PathBuf,
+    allow: Vec<String>,
+    deny: Vec<String>,
+    issued_by: String,
+    issued_at: DateTime<Utc>,
+    expires_at: DateTime<Utc>,
+    invocation_budget: Option<u32>,
+    remaining: Option<u32>,
+    pub(super) revoked: bool,
+    #[serde(default)]
+    parent_lease_id: Option<String>,
+}
+
+pub(super) struct LeaseStore<'a> {
+    root: &'a Path,
+    file: PathBuf,
+}
+
+impl<'a> LeaseStore<'a> {
+    pub(super) fn for_root(root: &'a Path) -> Self {
+        Self {
+            root,
+            file: root.join(".yana-ai").join("leases.json"),
+        }
+    }
+
+    pub(super) fn list(&self) -> Result<Vec<Lease>> {
+        read_leases(&self.file)
+    }
+
+    pub(super) fn revoke(&self, id: &str) -> Result<()> {
+        flock_v1::with_lock("key:lease-store", self.root, lease_lock_timeout(), || {
+            // Re-read inside the lock so a pre-lock snapshot cannot overwrite other updates.
+            let mut leases = self.list()?;
+            let Some(lease) = leases.iter_mut().find(|lease| lease.id == id) else {
+                bail!("no lease with id '{id}'");
+            };
+            lease.revoked = true;
+            write_leases(&self.file, &leases)
+        })
+        .context("could not acquire lease store lock")?
+    }
+}
+
+fn lease_lock_timeout() -> Duration {
+    let seconds = std::env::var("YANA_LEASE_LOCK_TIMEOUT_SECS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(10);
+    Duration::from_secs(seconds)
+}
+
+fn read_leases(path: &Path) -> Result<Vec<Lease>> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => {
+            return Err(error)
+                .with_context(|| format!("cannot inspect lease store {}", path.display()));
+        }
+    };
+    if !metadata.is_file() {
+        bail!("lease store must be a regular file: {}", path.display());
+    }
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let read_error = || format!("cannot read lease store {}", path.display());
+    let mut file = options.open(path).with_context(read_error)?;
+    if !file.metadata().with_context(read_error)?.is_file() {
+        bail!("lease store must be a regular file: {}", path.display());
+    }
+    let mut raw = String::new();
+    file.read_to_string(&mut raw).with_context(read_error)?;
+    serde_json::from_str(&raw)
+        .with_context(|| format!("lease store is invalid JSON: {}", path.display()))
+}
+
+fn write_leases(path: &Path, leases: &[Lease]) -> Result<()> {
+    let parent = path.parent().expect("lease store path has parent");
+    fs::create_dir_all(parent)
+        .with_context(|| format!("cannot create lease store directory {}", parent.display()))?;
+    let temporary = path.with_extension(format!("json.tmp.{}", uuid::Uuid::new_v4()));
+    let bytes = serde_json::to_vec_pretty(leases)?;
+    let write_error = || format!("cannot write temporary lease store {}", temporary.display());
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .with_context(write_error)?;
+    let written = file.write_all(&bytes);
+    drop(file);
+    let result = written.with_context(write_error).and_then(|()| {
+        fs::rename(&temporary, path)
+            .with_context(|| format!("cannot replace lease store {}", path.display()))
+    });
+    if result.is_err() {
+        let _ = fs::remove_file(temporary);
+    }
+    result
+}

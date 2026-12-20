@@ -5,12 +5,11 @@ use std::process::ExitCode;
 use anyhow::{bail, Context, Result};
 use yana_guard::provider_catalog::find_provider;
 
-use crate::removal_record;
+use crate::{inside_agent_command, removal_record};
 
 #[path = "key_store/models.rs"]
 pub(crate) mod models;
 
-const AGENT_CHILD_ENV: &str = "YANA_AGENT_CHILD";
 const OPT_OUT_ENV: &str = "YANA_NO_KEY_STORE";
 const ALREADY_STORED_EXIT: u8 = 3;
 const MAX_KEY_BYTES: usize = 8 * 1024;
@@ -199,10 +198,6 @@ fn remove(
     store.remove(account)?;
     removal_record::note(record().as_deref(), account, true)
         .context("the key was removed, but the removal was not recorded")
-}
-
-fn inside_agent_command() -> bool {
-    std::env::var_os(AGENT_CHILD_ENV).is_some()
 }
 
 fn refuse_agent(from_agent: bool) -> Result<()> {
