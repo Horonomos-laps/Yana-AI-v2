@@ -1,10 +1,11 @@
 use super::{LOCK_ROOT, MAINTENANCE_FILE, PROTOCOL_FILE, PROTOCOL_VERSION, TEST_MODE_ENV};
 use anyhow::{bail, Context, Result};
+use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 const OTHER_LOCK_USERS: &[&str] = &[
@@ -14,6 +15,21 @@ const OTHER_LOCK_USERS: &[&str] = &[
     ".cursor/lib/locking.sh",
     MAINTENANCE_FILE,
 ];
+
+#[derive(Debug)]
+pub struct MissingProtocolMarker(pub PathBuf);
+
+impl fmt::Display for MissingProtocolMarker {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "locking protocol marker is missing. An older Yana install may still be running, or .claude is a link. Stop any older sessions, then write a single line containing '{PROTOCOL_VERSION}' to {}",
+            self.0.display()
+        )
+    }
+}
+
+impl std::error::Error for MissingProtocolMarker {}
 
 pub fn protocol_is_active(project_root: &Path) -> Result<()> {
     let maintenance = project_root.join(MAINTENANCE_FILE);
@@ -39,10 +55,7 @@ pub fn protocol_is_active(project_root: &Path) -> Result<()> {
     let value = match fs::read(&marker) {
         Ok(value) => value,
         Err(error) if error.kind() == ErrorKind::NotFound => {
-            return Err(error).with_context(|| format!(
-                "locking protocol marker is missing. An older Yana install may still be running, or .claude is a link. Stop any older sessions, then write a single line containing '{PROTOCOL_VERSION}' to {}",
-                marker.display()
-            ));
+            return Err(error).context(MissingProtocolMarker(marker));
         }
         Err(error) => {
             return Err(error).with_context(|| {

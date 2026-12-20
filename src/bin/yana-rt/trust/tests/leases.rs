@@ -89,6 +89,27 @@ fn revoking_trust_forgets_it_and_the_leases() {
 }
 
 #[test]
+fn revoking_trust_updates_every_lease_with_the_matching_id() {
+    let fx = Fixture::new();
+    marker(&fx);
+    fx.allow(WEB).unwrap();
+    let mut revoked = lease(&fx, "duplicate", "web.search");
+    revoked["revoked"] = json!(true);
+    write_leases(
+        &fx,
+        &[
+            revoked,
+            lease(&fx, "duplicate", "web.search"),
+            lease(&fx, "duplicate", "web.search"),
+            lease(&fx, "unrelated", "mcp.call"),
+        ],
+    );
+    revoke(&fx.store, &fx.root, WEB).unwrap();
+    assert_eq!(active(&fx, "web.search"), 0);
+    assert_eq!(active(&fx, "mcp.call"), 1);
+}
+
+#[test]
 fn old_lease_json_round_trips_every_field() {
     let fx = Fixture::new();
     marker(&fx);

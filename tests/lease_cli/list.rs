@@ -124,8 +124,9 @@ fn outside_stores_inside_the_repo_are_refused_even_when_missing() {
         .into_iter()
         .map(|store| {
             format!(
-                "{}: the person's store must be outside the repository\n",
-                store.warning()
+                "{}: the person's store must be outside the repository: {}\n",
+                store.warning(),
+                fx.path(store).display()
             )
         })
         .collect();
@@ -154,8 +155,9 @@ fn outside_grant_directories_resolving_inside_the_repo_are_refused() {
         .into_iter()
         .map(|store| {
             format!(
-                "{}: the person's store must be outside the repository\n",
-                store.warning()
+                "{}: the person's store must be outside the repository: {}\n",
+                store.warning(),
+                fx.path(store).display()
             )
         })
         .collect();
@@ -163,9 +165,47 @@ fn outside_grant_directories_resolving_inside_the_repo_are_refused() {
     fx.write_marker();
     assert_eq!(
         failure(&fx.run(&["revoke", "inside"])),
-        "[lease] no lease with id 'inside'\n"
+        format!(
+            "[lease] lease 'inside' was not found in the stores that could be read. Could not check: remembered answers (the person's store must be outside the repository: {}), app grants (the person's store must be outside the repository: {}).\n",
+            fx.path(Store::Person).display(),
+            fx.path(Store::App).display()
+        )
     );
     for store in [Store::Person, Store::App] {
         assert_eq!(fx.read(store), [fx.lease("inside")]);
     }
+}
+
+#[test]
+fn no_home_or_trust_dir_warns_on_list_and_reports_partial_revoke() {
+    let fx = Fixture::new();
+    fx.write_marker();
+    let mut lease = fx.lease("project");
+    fx.write(Store::Project, std::slice::from_ref(&lease));
+    let run = |args: &[&str]| {
+        fx.command()
+            .env_remove("YANA_TRUST_DIR")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let list = run(&["list", "--json"]);
+    assert_eq!(list.status.code(), Some(0), "{list:?}");
+    assert_eq!(
+        serde_json::from_slice::<Vec<Value>>(&list.stdout).unwrap(),
+        [lease.clone()]
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&list.stderr),
+        concat!(
+            "[lease] could not read the answers a person remembered: cannot locate human-grants store: no home directory to keep trust records in\n",
+            "[lease] could not read the grants given to the app: cannot locate app-grants store: no home directory to keep trust records in\n"
+        )
+    );
+    assert_eq!(
+        failure(&run(&["revoke", "project", "--json"])),
+        "[lease] lease 'project' was not fully revoked. Revoked in: this folder. Could not check: remembered answers (cannot locate human-grants store: no home directory to keep trust records in), app grants (cannot locate app-grants store: no home directory to keep trust records in). Fix the file named and run the command again.\n"
+    );
+    lease["revoked"] = json!(true);
+    assert_eq!(fx.read(Store::Project), [lease]);
 }
