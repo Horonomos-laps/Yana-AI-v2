@@ -11,9 +11,11 @@
 //! equivalent for.
 
 mod acquire;
+mod marker;
 
 pub use acquire::acquire;
 use anyhow::{bail, Context, Result};
+pub use marker::{prepare_locking, protocol_is_active};
 use sha2::{Digest, Sha256};
 use std::fs::File;
 #[cfg(unix)]
@@ -26,29 +28,6 @@ pub const PROTOCOL_FILE: &str = ".claude/state/locking-protocol-version";
 pub const MAINTENANCE_FILE: &str = ".claude/state/locking-maintenance";
 pub const PROTOCOL_VERSION: &str = "flock-v1";
 pub const TEST_MODE_ENV: &str = "YANA_LOCKING_PROTOCOL_MODE";
-
-pub fn protocol_is_active(project_root: &Path) -> Result<()> {
-    let maintenance = project_root.join(MAINTENANCE_FILE);
-    if maintenance.exists() {
-        bail!(
-            "flock-v1 maintenance gate is active: {}; do not launch hooks",
-            maintenance.display()
-        );
-    }
-    if std::env::var(TEST_MODE_ENV).ok().as_deref() == Some("test") {
-        return Ok(());
-    }
-    let marker = project_root.join(PROTOCOL_FILE);
-    let value = std::fs::read_to_string(&marker)
-        .with_context(|| format!("flock-v1 protocol marker missing: {}", marker.display()))?;
-    if value.trim() != PROTOCOL_VERSION {
-        bail!(
-            "flock-v1 protocol marker mismatch at {} (expected {PROTOCOL_VERSION})",
-            marker.display()
-        );
-    }
-    Ok(())
-}
 
 pub fn project_root_from_env() -> Result<PathBuf> {
     let value = std::env::var("CLAUDE_PROJECT_DIR")
