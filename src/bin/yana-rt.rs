@@ -22,7 +22,7 @@ fn inside_agent_command() -> bool {
 #[derive(Parser)]
 #[command(
     name = "yana-rt",
-    about = "Manage Yana runtime credentials and configuration trust"
+    about = "Manage Yana runtime credentials, configuration trust, and capability leases"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -39,6 +39,11 @@ enum Action {
     Trust {
         #[command(subcommand)]
         action: trust::TrustAction,
+    },
+    /// List or revoke capability leases.
+    Lease {
+        #[command(subcommand)]
+        action: trust::lease::LeaseAction,
     },
 }
 
@@ -92,6 +97,8 @@ fn parse_cli() -> Cli {
             eprintln!("       yana-rt os credential remove <provider>");
             eprintln!("       yana-rt trust status");
             eprintln!("       yana-rt trust {{allow|show|revoke}} <kind>");
+            eprintln!("       yana-rt lease list [--json]");
+            eprintln!("       yana-rt lease revoke <id> [--json]");
             std::process::exit(2);
         }
     }
@@ -103,6 +110,7 @@ fn main() -> ExitCode {
             action: OsAction::Credential { action },
         } => ("os", run_credential(action)),
         Action::Trust { action } => ("trust", action.run().map(|()| ExitCode::SUCCESS)),
+        Action::Lease { action } => ("lease", action.run().map(|()| ExitCode::SUCCESS)),
     };
     match result {
         Ok(code) => code,

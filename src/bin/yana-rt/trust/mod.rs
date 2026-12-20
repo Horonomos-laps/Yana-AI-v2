@@ -1,7 +1,7 @@
 //! A person confirms the exact bytes of repository-supplied configuration.
 
 mod cli;
-mod lease;
+pub(super) mod lease;
 mod record;
 
 pub(super) use cli::TrustAction;
