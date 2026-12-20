@@ -1,3 +1,7 @@
+#[cfg(any(test, target_os = "linux", target_os = "windows"))]
+#[path = "presence/command.rs"]
+mod command;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NativePresence {
     Present,
@@ -41,14 +45,19 @@ fn keychain_presence(account: &str) -> NativePresence {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
+pub(crate) fn native_presence(account: &str) -> NativePresence {
+    command::probe(command::linux_lookup(account), command::TIMEOUT)
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn native_presence(account: &str) -> NativePresence {
+    command::probe(command::windows_lookup(account), command::TIMEOUT)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
 pub(crate) fn native_presence(_account: &str) -> NativePresence {
-    if cfg!(any(target_os = "linux", target_os = "windows")) {
-        // This port does not probe Secret Service or Credential Manager.
-        NativePresence::Unknown
-    } else {
-        NativePresence::Absent
-    }
+    NativePresence::Absent
 }
 
 #[cfg(all(test, unix))]
