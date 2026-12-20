@@ -7,12 +7,17 @@ use yana_guard::provider_catalog::find_provider;
 
 use crate::removal_record;
 
+#[path = "key_store/models.rs"]
+pub(crate) mod models;
+
 const AGENT_CHILD_ENV: &str = "YANA_AGENT_CHILD";
+const OPT_OUT_ENV: &str = "YANA_NO_KEY_STORE";
 const ALREADY_STORED_EXIT: u8 = 3;
 const MAX_KEY_BYTES: usize = 8 * 1024;
 const PLAIN_HTTP_PROVIDERS: &[&str] = &["9router"];
 
 trait KeyStore {
+    fn get(&self, account: &str) -> Result<Option<String>>;
     fn set(&self, account: &str, value: &str) -> Result<()>;
     /// Returns false if an item already exists.
     fn add(&self, account: &str, value: &str) -> Result<bool>;
@@ -28,9 +33,36 @@ const SERVICE: &str = "yana-ai";
 const ITEM_NOT_FOUND: i32 = -25300;
 #[cfg(target_os = "macos")]
 const DUPLICATE_ITEM: i32 = -25299;
+#[cfg(target_os = "macos")]
+const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 #[cfg(target_os = "macos")]
 impl KeyStore for NativeKeyStore {
+    fn get(&self, account: &str) -> Result<Option<String>> {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let wanted = account.to_owned();
+        // The Keychain can block while its permission dialog is open.
+        std::thread::spawn(move || {
+            let _ = sender.send(security_framework::passwords::get_generic_password(
+                SERVICE, &wanted,
+            ));
+        });
+        let Ok(read) = receiver.recv_timeout(READ_TIMEOUT) else {
+            bail!("the Keychain did not answer for {account}; allow access in the macOS dialog and try again");
+        };
+        match read {
+            Ok(bytes) => match String::from_utf8(bytes) {
+                Ok(value) => Ok(Some(value)),
+                Err(_) => bail!("the stored key for {account} is not text"),
+            },
+            Err(error) if error.code() == ITEM_NOT_FOUND => Ok(None),
+            Err(error) => bail!(
+                "the Keychain refused to read {account} (status {})",
+                error.code()
+            ),
+        }
+    }
+
     fn set(&self, account: &str, value: &str) -> Result<()> {
         security_framework::passwords::set_generic_password(SERVICE, account, value.as_bytes())
             .map_err(|error| {
@@ -70,6 +102,10 @@ impl KeyStore for NativeKeyStore {
 
 #[cfg(not(target_os = "macos"))]
 impl KeyStore for NativeKeyStore {
+    fn get(&self, _account: &str) -> Result<Option<String>> {
+        Ok(None)
+    }
+
     fn set(&self, _account: &str, _value: &str) -> Result<()> {
         bail!("storing keys is only available on macOS; elsewhere the app sends the key with each request")
     }
@@ -83,7 +119,7 @@ impl KeyStore for NativeKeyStore {
     }
 }
 
-fn account_for(provider: &str) -> Result<&'static str> {
+fn account_for(provider: &str) -> Result<(&'static str, &'static str)> {
     let Some(selected) = find_provider(provider) else {
         // The input could be a key typed in place of a provider ID.
         bail!("unknown provider; `yana-rt os credential status` lists the provider IDs");
@@ -95,7 +131,7 @@ fn account_for(provider: &str) -> Result<&'static str> {
         );
     }
     match selected.env_var {
-        Some(account) if selected.requires_key && !account.is_empty() => Ok(account),
+        Some(account) if selected.requires_key && !account.is_empty() => Ok((selected.id, account)),
         _ => bail!("provider '{}' takes no key", selected.id),
     }
 }
@@ -111,6 +147,10 @@ fn read_key(input: &mut dyn Read) -> Result<String> {
     let Ok(text) = String::from_utf8(bytes) else {
         bail!("the key is not text");
     };
+    clean_key(&text).map(str::to_owned)
+}
+
+fn clean_key(text: &str) -> Result<&str> {
     let key = text.trim();
     if key.is_empty() {
         bail!("no key was given");
@@ -118,7 +158,7 @@ fn read_key(input: &mut dyn Read) -> Result<String> {
     if !key.chars().all(|c| c.is_ascii_graphic()) {
         bail!("a key can only hold printable ASCII characters, with no spaces or line breaks");
     }
-    Ok(key.to_string())
+    Ok(key)
 }
 
 fn set(
@@ -130,7 +170,7 @@ fn set(
     record: impl FnOnce() -> Option<PathBuf>,
 ) -> Result<u8> {
     refuse_agent(from_agent)?;
-    let account = account_for(provider)?;
+    let (_, account) = account_for(provider)?;
     let key = read_key(input)?;
     if if_absent {
         if !store.add(account, &key)? {
@@ -155,7 +195,7 @@ fn remove(
     record: impl FnOnce() -> Option<PathBuf>,
 ) -> Result<()> {
     refuse_agent(from_agent)?;
-    let account = account_for(provider)?;
+    let (_, account) = account_for(provider)?;
     store.remove(account)?;
     removal_record::note(record().as_deref(), account, true)
         .context("the key was removed, but the removal was not recorded")
@@ -212,6 +252,10 @@ pub(crate) fn cmd_remove(provider: &str, extra: &[String]) -> Result<()> {
     println!("No key is stored for {provider} now.");
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "key_store/test_store.rs"]
+mod test_store;
 
 #[cfg(test)]
 #[path = "key_store/tests.rs"]
