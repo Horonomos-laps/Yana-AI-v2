@@ -4,6 +4,8 @@ use clap::{error::ErrorKind, Parser, Subcommand};
 
 #[path = "yana-rt/credential.rs"]
 mod credential;
+#[path = "yana-rt/host/mod.rs"]
+mod host;
 #[path = "yana-rt/key_store.rs"]
 mod key_store;
 #[path = "yana-rt/presence.rs"]
@@ -22,7 +24,7 @@ fn inside_agent_command() -> bool {
 #[derive(Parser)]
 #[command(
     name = "yana-rt",
-    about = "Manage Yana runtime credentials, configuration trust, and capability leases"
+    about = "Inspect host status and manage Yana credentials, configuration trust, and capability leases"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -52,6 +54,11 @@ enum OsAction {
     Credential {
         #[command(subcommand)]
         action: CredentialAction,
+    },
+    /// Inspect the normalized host profile and platform capabilities.
+    Host {
+        #[command(subcommand)]
+        action: host::HostAction,
     },
 }
 
@@ -95,6 +102,7 @@ fn parse_cli() -> Cli {
             eprintln!("       yana-rt os credential set [--if-absent] <provider>");
             eprintln!("       yana-rt os credential models <provider>");
             eprintln!("       yana-rt os credential remove <provider>");
+            eprintln!("       yana-rt os host status [--json]");
             eprintln!("       yana-rt trust status");
             eprintln!("       yana-rt trust {{allow|show|revoke}} <kind>");
             eprintln!("       yana-rt lease list [--json]");
@@ -109,6 +117,9 @@ fn main() -> ExitCode {
         Action::Os {
             action: OsAction::Credential { action },
         } => ("os", run_credential(action)),
+        Action::Os {
+            action: OsAction::Host { action },
+        } => ("os", action.run().map(|()| ExitCode::SUCCESS)),
         Action::Trust { action } => ("trust", action.run().map(|()| ExitCode::SUCCESS)),
         Action::Lease { action } => ("lease", action.run().map(|()| ExitCode::SUCCESS)),
     };
