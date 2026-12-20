@@ -6,6 +6,7 @@ use serde::Serialize;
 use yana_guard::provider_catalog::{Provider, PROVIDERS};
 
 use crate::presence::{self, NativePresence};
+use crate::removal_record;
 
 #[derive(Serialize)]
 struct CredentialStatus {
@@ -19,10 +20,8 @@ struct CredentialStatus {
     configured: bool,
 }
 
-fn recorded_removals(home: Option<PathBuf>) -> BTreeSet<String> {
-    home.map(|home| home.join(".yana/credentials-removed.json"))
-        .and_then(|file| std::fs::read(file).ok())
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+fn recorded_removals(file: Option<PathBuf>) -> BTreeSet<String> {
+    file.map(|file| removal_record::read(&file))
         .unwrap_or_default()
 }
 
@@ -52,7 +51,7 @@ impl CredentialStatus {
 }
 
 pub(crate) fn status(json: bool, output: impl Write) -> anyhow::Result<()> {
-    let removed = recorded_removals(std::env::var_os("HOME").map(PathBuf::from));
+    let removed = recorded_removals(removal_record::from_env());
     write_status(
         json,
         output,
@@ -188,7 +187,7 @@ mod tests {
             r#"["ANTHROPIC_API_KEY","OPENAI_API_KEY","gemini"]"#,
         )
         .unwrap();
-        let removed = recorded_removals(Some(home.path().to_path_buf()));
+        let removed = recorded_removals(Some(record.clone()));
         let rows: Vec<Value> = serde_json::from_str(&render_status(true, &removed)).unwrap();
         assert_eq!(row(&rows, "anthropic")["native_secret_removed"], true);
         assert_eq!(row(&rows, "anthropic")["configured"], false);
@@ -197,7 +196,7 @@ mod tests {
         assert_eq!(row(&rows, "gemini")["native_secret_removed"], false);
 
         std::fs::write(&record, "invalid record").unwrap();
-        assert!(recorded_removals(Some(home.path().to_path_buf())).is_empty());
+        assert!(recorded_removals(Some(record)).is_empty());
     }
 
     #[test]
