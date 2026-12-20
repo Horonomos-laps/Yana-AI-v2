@@ -1,4 +1,4 @@
-//! Provider metadata used by `yana-rt os credential status`.
+//! Provider metadata used by `yana-rt os credential`.
 
 pub struct Provider {
     pub id: &'static str,
@@ -72,6 +72,18 @@ pub const PROVIDERS: &[Provider] = &[
     local("vllm", &[]),
     local("jan", &[]),
 ];
+
+/// Finds a provider by ID or alias, ignoring surrounding whitespace and ASCII case.
+pub fn find_provider(name: &str) -> Option<&'static Provider> {
+    let name = name.trim();
+    PROVIDERS.iter().find(|provider| {
+        provider.id.eq_ignore_ascii_case(name)
+            || provider
+                .aliases
+                .iter()
+                .any(|alias| alias.eq_ignore_ascii_case(name))
+    })
+}
 
 #[cfg(test)]
 mod tests {

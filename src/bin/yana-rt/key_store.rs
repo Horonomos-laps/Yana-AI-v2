@@ -1,0 +1,218 @@
+use std::io::{IsTerminal, Read};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use anyhow::{bail, Context, Result};
+use yana_guard::provider_catalog::find_provider;
+
+use crate::removal_record;
+
+const AGENT_CHILD_ENV: &str = "YANA_AGENT_CHILD";
+const ALREADY_STORED_EXIT: u8 = 3;
+const MAX_KEY_BYTES: usize = 8 * 1024;
+const PLAIN_HTTP_PROVIDERS: &[&str] = &["9router"];
+
+trait KeyStore {
+    fn set(&self, account: &str, value: &str) -> Result<()>;
+    /// Returns false if an item already exists.
+    fn add(&self, account: &str, value: &str) -> Result<bool>;
+    /// Removing an absent item succeeds.
+    fn remove(&self, account: &str) -> Result<()>;
+}
+
+struct NativeKeyStore;
+
+#[cfg(target_os = "macos")]
+const SERVICE: &str = "yana-ai";
+#[cfg(target_os = "macos")]
+const ITEM_NOT_FOUND: i32 = -25300;
+#[cfg(target_os = "macos")]
+const DUPLICATE_ITEM: i32 = -25299;
+
+#[cfg(target_os = "macos")]
+impl KeyStore for NativeKeyStore {
+    fn set(&self, account: &str, value: &str) -> Result<()> {
+        security_framework::passwords::set_generic_password(SERVICE, account, value.as_bytes())
+            .map_err(|error| {
+                anyhow::anyhow!(
+                    "the Keychain refused to save {account} (status {})",
+                    error.code()
+                )
+            })
+    }
+
+    fn add(&self, account: &str, value: &str) -> Result<bool> {
+        let keychain =
+            security_framework::os::macos::keychain::SecKeychain::default().map_err(|error| {
+                anyhow::anyhow!("the Keychain could not be opened (status {})", error.code())
+            })?;
+        match keychain.add_generic_password(SERVICE, account, value.as_bytes()) {
+            Ok(()) => Ok(true),
+            Err(error) if error.code() == DUPLICATE_ITEM => Ok(false),
+            Err(error) => bail!(
+                "the Keychain refused to save {account} (status {})",
+                error.code()
+            ),
+        }
+    }
+
+    fn remove(&self, account: &str) -> Result<()> {
+        match security_framework::passwords::delete_generic_password(SERVICE, account) {
+            Ok(()) => Ok(()),
+            Err(error) if error.code() == ITEM_NOT_FOUND => Ok(()),
+            Err(error) => bail!(
+                "the Keychain refused to remove {account} (status {})",
+                error.code()
+            ),
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+impl KeyStore for NativeKeyStore {
+    fn set(&self, _account: &str, _value: &str) -> Result<()> {
+        bail!("storing keys is only available on macOS; elsewhere the app sends the key with each request")
+    }
+
+    fn add(&self, _account: &str, _value: &str) -> Result<bool> {
+        bail!("storing keys is only available on macOS; elsewhere the app sends the key with each request")
+    }
+
+    fn remove(&self, _account: &str) -> Result<()> {
+        bail!("storing keys is only available on macOS")
+    }
+}
+
+fn account_for(provider: &str) -> Result<&'static str> {
+    let Some(selected) = find_provider(provider) else {
+        // The input could be a key typed in place of a provider ID.
+        bail!("unknown provider; `yana-rt os credential status` lists the provider IDs");
+    };
+    if PLAIN_HTTP_PROVIDERS.contains(&selected.id) {
+        bail!(
+            "provider '{}' is reached over plain http, so its key is not stored",
+            selected.id
+        );
+    }
+    match selected.env_var {
+        Some(account) if selected.requires_key && !account.is_empty() => Ok(account),
+        _ => bail!("provider '{}' takes no key", selected.id),
+    }
+}
+
+fn read_key(input: &mut dyn Read) -> Result<String> {
+    let mut bytes = Vec::new();
+    input
+        .take(MAX_KEY_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_KEY_BYTES {
+        bail!("the key is longer than {MAX_KEY_BYTES} bytes");
+    }
+    let Ok(text) = String::from_utf8(bytes) else {
+        bail!("the key is not text");
+    };
+    let key = text.trim();
+    if key.is_empty() {
+        bail!("no key was given");
+    }
+    if !key.chars().all(|c| c.is_ascii_graphic()) {
+        bail!("a key can only hold printable ASCII characters, with no spaces or line breaks");
+    }
+    Ok(key.to_string())
+}
+
+fn set(
+    provider: &str,
+    if_absent: bool,
+    from_agent: bool,
+    input: &mut dyn Read,
+    store: &dyn KeyStore,
+    record: impl FnOnce() -> Option<PathBuf>,
+) -> Result<u8> {
+    refuse_agent(from_agent)?;
+    let account = account_for(provider)?;
+    let key = read_key(input)?;
+    if if_absent {
+        if !store.add(account, &key)? {
+            return Ok(ALREADY_STORED_EXIT);
+        }
+    } else {
+        // Recreate the item so an older item's access list is discarded.
+        store.remove(account)?;
+        store
+            .set(account, &key)
+            .context("the earlier key was removed, so enter the key again")?;
+    }
+    removal_record::note(record().as_deref(), account, false)
+        .context("the key was saved, but the removal record was not updated")?;
+    Ok(0)
+}
+
+fn remove(
+    provider: &str,
+    from_agent: bool,
+    store: &dyn KeyStore,
+    record: impl FnOnce() -> Option<PathBuf>,
+) -> Result<()> {
+    refuse_agent(from_agent)?;
+    let account = account_for(provider)?;
+    store.remove(account)?;
+    removal_record::note(record().as_deref(), account, true)
+        .context("the key was removed, but the removal was not recorded")
+}
+
+fn inside_agent_command() -> bool {
+    std::env::var_os(AGENT_CHILD_ENV).is_some()
+}
+
+fn refuse_agent(from_agent: bool) -> Result<()> {
+    if from_agent {
+        bail!("this was started by an agent's command; a person manages keys in a Yana app or their own terminal");
+    }
+    Ok(())
+}
+
+fn refuse_extra(extra: &[String]) -> Result<()> {
+    if !extra.is_empty() {
+        bail!("only the provider ID goes on the command line; a key is read from a pipe");
+    }
+    Ok(())
+}
+
+pub(crate) fn cmd_set(provider: &str, if_absent: bool, extra: &[String]) -> Result<ExitCode> {
+    refuse_extra(extra)?;
+    let stdin = std::io::stdin();
+    if stdin.is_terminal() {
+        bail!("pipe the key into this command, for example from a password manager; typing it here would show it");
+    }
+    let code = set(
+        provider,
+        if_absent,
+        inside_agent_command(),
+        &mut stdin.lock(),
+        &NativeKeyStore,
+        removal_record::from_env,
+    )?;
+    if code == ALREADY_STORED_EXIT {
+        eprintln!("A key is already stored for {provider}; it was left as it is.");
+    } else {
+        println!("Saved the key for {provider}.");
+    }
+    Ok(ExitCode::from(code))
+}
+
+pub(crate) fn cmd_remove(provider: &str, extra: &[String]) -> Result<()> {
+    refuse_extra(extra)?;
+    remove(
+        provider,
+        inside_agent_command(),
+        &NativeKeyStore,
+        removal_record::from_env,
+    )?;
+    println!("No key is stored for {provider} now.");
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "key_store/tests.rs"]
+mod tests;
