@@ -5,7 +5,8 @@ use std::process::ExitCode;
 use anyhow::{bail, Context, Result};
 use yana_guard::provider_catalog::find_provider;
 
-use crate::{inside_agent_command, removal_record};
+use crate::inside_agent_command;
+use crate::removal_record::{self, RemovalRecord};
 
 #[path = "key_store/models.rs"]
 pub(crate) mod models;
@@ -16,8 +17,11 @@ const MAX_KEY_BYTES: usize = 8 * 1024;
 const PLAIN_HTTP_PROVIDERS: &[&str] = &["9router"];
 
 trait KeyStore {
-    fn get(&self, account: &str) -> Result<Option<String>>;
-    fn set(&self, account: &str, value: &str) -> Result<()>;
+    fn check_write_support(&self) -> Result<()> {
+        Ok(())
+    }
+    fn get(&self, account: &str) -> Result<Option<Vec<u8>>>;
+    fn set(&self, account: &str, value: &[u8]) -> Result<()>;
     /// Returns false if an item already exists.
     fn add(&self, account: &str, value: &str) -> Result<bool>;
     /// Removing an absent item succeeds.
@@ -37,7 +41,7 @@ const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 #[cfg(target_os = "macos")]
 impl KeyStore for NativeKeyStore {
-    fn get(&self, account: &str) -> Result<Option<String>> {
+    fn get(&self, account: &str) -> Result<Option<Vec<u8>>> {
         let (sender, receiver) = std::sync::mpsc::channel();
         let wanted = account.to_owned();
         // The Keychain can block while its permission dialog is open.
@@ -50,10 +54,7 @@ impl KeyStore for NativeKeyStore {
             bail!("the Keychain did not answer for {account}; allow access in the macOS dialog and try again");
         };
         match read {
-            Ok(bytes) => match String::from_utf8(bytes) {
-                Ok(value) => Ok(Some(value)),
-                Err(_) => bail!("the stored key for {account} is not text"),
-            },
+            Ok(bytes) => Ok(Some(bytes)),
             Err(error) if error.code() == ITEM_NOT_FOUND => Ok(None),
             Err(error) => bail!(
                 "the Keychain refused to read {account} (status {})",
@@ -62,14 +63,15 @@ impl KeyStore for NativeKeyStore {
         }
     }
 
-    fn set(&self, account: &str, value: &str) -> Result<()> {
-        security_framework::passwords::set_generic_password(SERVICE, account, value.as_bytes())
-            .map_err(|error| {
+    fn set(&self, account: &str, value: &[u8]) -> Result<()> {
+        security_framework::passwords::set_generic_password(SERVICE, account, value).map_err(
+            |error| {
                 anyhow::anyhow!(
                     "the Keychain refused to save {account} (status {})",
                     error.code()
                 )
-            })
+            },
+        )
     }
 
     fn add(&self, account: &str, value: &str) -> Result<bool> {
@@ -101,16 +103,20 @@ impl KeyStore for NativeKeyStore {
 
 #[cfg(not(target_os = "macos"))]
 impl KeyStore for NativeKeyStore {
-    fn get(&self, _account: &str) -> Result<Option<String>> {
+    fn check_write_support(&self) -> Result<()> {
+        bail!("storing keys is only available on macOS; elsewhere the app sends the key with each request")
+    }
+
+    fn get(&self, _account: &str) -> Result<Option<Vec<u8>>> {
         Ok(None)
     }
 
-    fn set(&self, _account: &str, _value: &str) -> Result<()> {
-        bail!("storing keys is only available on macOS; elsewhere the app sends the key with each request")
+    fn set(&self, _account: &str, _value: &[u8]) -> Result<()> {
+        self.check_write_support()
     }
 
     fn add(&self, _account: &str, _value: &str) -> Result<bool> {
-        bail!("storing keys is only available on macOS; elsewhere the app sends the key with each request")
+        self.check_write_support().map(|()| false)
     }
 
     fn remove(&self, _account: &str) -> Result<()> {
@@ -169,22 +175,41 @@ fn set(
     record: impl FnOnce() -> Option<PathBuf>,
 ) -> Result<u8> {
     refuse_agent(from_agent)?;
-    let (_, account) = account_for(provider)?;
+    let (provider, account) = account_for(provider)?;
+    store.check_write_support()?;
     let key = read_key(input)?;
+    let mut record = RemovalRecord::open(record())?;
     if if_absent {
         if !store.add(account, &key)? {
             return Ok(ALREADY_STORED_EXIT);
         }
     } else {
-        // Recreate the item so an older item's access list is discarded.
-        store.remove(account)?;
-        store
-            .set(account, &key)
-            .context("the earlier key was removed, so enter the key again")?;
+        replace_key(store, provider, account, key.as_bytes())?;
     }
-    removal_record::note(record().as_deref(), account, false)
+    record
+        .note(account, false)
         .context("the key was saved, but the removal record was not updated")?;
     Ok(0)
+}
+
+fn replace_key(store: &dyn KeyStore, provider: &str, account: &str, key: &[u8]) -> Result<()> {
+    let previous = store.get(account).with_context(|| format!(
+        "could not read the existing key. Nothing was changed. Run `yana-rt os credential remove {provider}` then `yana-rt os credential set {provider}`",
+    ))?;
+    // Recreate the item so an older item's access list is discarded.
+    store.remove(account)?;
+    let Err(error) = store.set(account, key) else {
+        return Ok(());
+    };
+    let Some(previous) = previous else {
+        return Err(error).context("could not save the key");
+    };
+    match store.set(account, &previous) {
+        Ok(()) => Err(error).context("could not save the new key. The previous key was restored"),
+        Err(restore) => Err(error).context(format!(
+            "could not save the new key or restore the previous key. The key is gone and must be entered again. Restore failed: {restore:#}"
+        )),
+    }
 }
 
 fn remove(
@@ -195,9 +220,21 @@ fn remove(
 ) -> Result<()> {
     refuse_agent(from_agent)?;
     let (_, account) = account_for(provider)?;
-    store.remove(account)?;
-    removal_record::note(record().as_deref(), account, true)
-        .context("the key was removed, but the removal was not recorded")
+    store.check_write_support()?;
+    let mut record = RemovalRecord::open(record())?;
+    let changed = record.note(account, true)?;
+    let Err(error) = store.remove(account) else {
+        return Ok(());
+    };
+    if !changed {
+        return Err(error);
+    }
+    match record.restore() {
+        Ok(()) => Err(error).context("could not remove the key. The removal record was restored"),
+        Err(restore) => Err(error).context(format!(
+            "could not remove the key and could not restore the removal record: {restore:#}"
+        )),
+    }
 }
 
 fn refuse_agent(from_agent: bool) -> Result<()> {
@@ -218,6 +255,7 @@ pub(crate) fn cmd_set(provider: &str, if_absent: bool, extra: &[String]) -> Resu
     refuse_extra(extra)?;
     let stdin = std::io::stdin();
     if stdin.is_terminal() {
+        NativeKeyStore.check_write_support()?;
         bail!("pipe the key into this command, for example from a password manager; typing it here would show it");
     }
     let code = set(
