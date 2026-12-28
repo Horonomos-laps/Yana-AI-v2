@@ -10,6 +10,7 @@
 //! `/workspaces/Yana-AI/core/rules/x`. We do that by reducing every operand to
 //! a single canonical *repo-relative* form before comparing.
 
+use super::same_name::{folded, folded_path, relative_by_identity};
 use std::path::{Component, Path, PathBuf};
 
 /// Repo root used to strip absolute paths back to repo-relative form.
@@ -47,23 +48,24 @@ fn repo_root() -> PathBuf {
 /// as-is (still absolute), so something like `/etc/passwd` won't silently be
 /// treated as repo-relative.
 fn repo_relative(raw: &str) -> String {
-    let folded = lexical_fold(Path::new(raw));
+    let path = lexical_fold(Path::new(raw));
 
-    if folded.is_absolute() {
+    if path.is_absolute() {
         let root = lexical_fold(&repo_root());
-        if let Ok(stripped) = folded.strip_prefix(&root) {
+        if let Ok(stripped) = path.strip_prefix(&root) {
             return stripped.to_string_lossy().into_owned();
         }
         // Case-insensitive file systems accept `/HOME/User/Repo/...` for the
-        // real root, so retry with both sides lowered. The caller lowers the
+        // real root, so retry with both sides folded. The caller folds the
         // rest of the comparison anyway.
-        let lowered = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
-        if let Ok(stripped) = lowered(&folded).strip_prefix(lowered(&root)) {
+        if let Ok(stripped) = folded_path(&path).strip_prefix(folded_path(&root)) {
             return stripped.to_string_lossy().into_owned();
         }
-        return folded.to_string_lossy().into_owned();
+        if let Some(stripped) = relative_by_identity(&path, &root) {
+            return stripped.to_string_lossy().into_owned();
+        }
     }
-    folded.to_string_lossy().into_owned()
+    path.to_string_lossy().into_owned()
 }
 
 /// Lexically normalize `.` and `..` without touching the filesystem, so
@@ -92,11 +94,9 @@ fn lexical_fold(p: &Path) -> PathBuf {
 pub fn protected_hit(raw: &str, protected: &[String]) -> Option<String> {
     let rel = repo_relative(raw);
     for p in protected {
-        // Case-insensitive: macOS and Windows file systems ignore case.
-        let p_lower = p.to_lowercase();
-        if matches_prefix(&rel.to_lowercase(), &p_lower)
-            || matches_prefix(&raw.to_lowercase(), &p_lower)
-        {
+        // As a file system that ignores case compares names.
+        let prefix = folded(p);
+        if matches_prefix(&folded(&rel), &prefix) || matches_prefix(&folded(raw), &prefix) {
             return Some(p.clone());
         }
     }
