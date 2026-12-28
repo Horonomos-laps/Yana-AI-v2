@@ -39,19 +39,7 @@ impl LevelStore {
     }
 
     fn path(&self, root: &Path) -> Result<PathBuf> {
-        let repo = root
-            .canonicalize()
-            .context("cannot resolve level workspace")?;
-        let directory = signing::resolve_existing_prefix(&self.directory)?;
-        anyhow::ensure!(
-            !directory.starts_with(&repo),
-            "level store must be outside the workspace"
-        );
-        let identity = repo
-            .to_str()
-            .context("level workspace path must be UTF-8")?;
-        let hash = signing::sha256_hex(identity.as_bytes());
-        Ok(directory.join(format!("{}.json", &hash[..32])))
+        record_outside(&self.directory, root, "json")
     }
 
     pub fn read(&self, root: &Path) -> Result<Option<LevelRecord>> {
@@ -142,9 +130,24 @@ impl LevelStore {
     }
 }
 
-fn check_name(name: &str) -> Result<()> {
+/// The file in a private `directory` that belongs to the workspace at `root`.
+pub(super) fn record_outside(directory: &Path, root: &Path, extension: &str) -> Result<PathBuf> {
+    let repo = root
+        .canonicalize()
+        .context("cannot resolve the workspace")?;
+    let directory = signing::resolve_existing_prefix(directory)?;
+    anyhow::ensure!(
+        !directory.starts_with(&repo),
+        "private records must be outside the workspace"
+    );
+    let identity = repo.to_str().context("the workspace path must be UTF-8")?;
+    let hash = signing::sha256_hex(identity.as_bytes());
+    Ok(directory.join(format!("{}.{extension}", &hash[..32])))
+}
+
+pub(super) fn check_name(name: &str) -> Result<()> {
     if name.trim().is_empty() || name.chars().any(char::is_control) {
-        bail!("who set the control level must be a plain, nonempty name");
+        bail!("a name or a reason must be one plain, nonempty line");
     }
     Ok(())
 }

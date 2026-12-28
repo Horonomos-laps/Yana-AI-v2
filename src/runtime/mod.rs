@@ -5,6 +5,7 @@ mod checkpoint;
 mod controller;
 mod decision;
 mod events;
+mod halt;
 pub mod human_grant;
 pub mod level;
 mod level_rules;
@@ -22,6 +23,7 @@ pub use decision::{
     AuthorityDecision, AuthorityDenial, AuthorityLayer, IntentDeclaration, RuntimeAuthority,
 };
 pub use events::RuntimeEvent;
+pub use halt::HaltStore;
 pub use level_shadow::{ShadowApproval, MAX_ENFORCED_LEVEL};
 pub use level_store::{LevelRecord, LevelStore};
 pub use origin::{TurnContext, TurnOrigin};

@@ -8,6 +8,8 @@ use yana_guard::capability::command::AGENT_CHILD_ENV;
 mod authority;
 #[path = "yana-rt/credential.rs"]
 mod credential;
+#[path = "yana-rt/halt.rs"]
+mod halt;
 #[path = "yana-rt/host/mod.rs"]
 mod host;
 #[path = "yana-rt/key_store.rs"]
@@ -55,6 +57,11 @@ enum Action {
     Lease {
         #[command(subcommand)]
         action: lease::LeaseAction,
+    },
+    /// Stop all work in this project, or let it go on again.
+    Halt {
+        #[command(subcommand)]
+        action: halt::HaltAction,
     },
     /// Read and verify the signed records of what was allowed and what ran.
     Authority {
@@ -121,6 +128,8 @@ fn parse_cli() -> Cli {
             eprintln!("       yana-rt trust {{allow|show|revoke}} <kind>");
             eprintln!("       yana-rt lease list [--json]");
             eprintln!("       yana-rt lease revoke <id> [--json]");
+            eprintln!("       yana-rt halt {{status|off}}");
+            eprintln!("       yana-rt halt on --reason <text>");
             eprintln!("       yana-rt authority {{receipts|executions}} [--last <n>] [--json]");
             eprintln!("       yana-rt authority verify [--public-key <file>] [--strict] [--json]");
             std::process::exit(2);
@@ -138,6 +147,7 @@ fn main() -> ExitCode {
         } => ("os", action.run().map(|()| ExitCode::SUCCESS)),
         Action::Trust { action } => ("trust", action.run().map(|()| ExitCode::SUCCESS)),
         Action::Lease { action } => ("lease", action.run().map(|()| ExitCode::SUCCESS)),
+        Action::Halt { action } => ("halt", action.run().map(|()| ExitCode::SUCCESS)),
         Action::Authority { action } => ("authority", Ok(action.run())),
     };
     match result {
