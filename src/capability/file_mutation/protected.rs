@@ -5,6 +5,7 @@
 
 use crate::capability::dir_handle::FileId;
 use crate::guard::key_paths::{live_wiring_paths, receipt_log_paths};
+use crate::guard::same_name::folded;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
@@ -31,12 +32,6 @@ fn protected_paths() -> impl Iterator<Item = String> {
         .map(|path| path.to_string())
         .chain(live_wiring_paths())
         .chain(receipt_log_paths())
-}
-
-/// One spelling for all names a case-ignoring file system treats as equal. Lower case alone is
-/// not enough: it leaves `ſ` and `ﬁ` as they are.
-pub(in crate::capability) fn folded(name: &str) -> String {
-    name.to_uppercase().to_lowercase()
 }
 
 fn folded_parts(path: &Path) -> Vec<String> {

@@ -7,9 +7,13 @@
 //! unreadable store or a store inside the project all mean "not trusted".
 
 mod confirm;
+mod confirmed;
 mod record;
 
 pub use confirm::{confirm_and_allow, review_text};
+pub use confirmed::confirmed_bytes;
+#[cfg(test)]
+pub(super) use confirmed::testing;
 pub use record::{allow_hash, revoke, store_dir, trusted_bytes};
 
 use anyhow::{anyhow, bail, Result};
@@ -87,10 +91,26 @@ impl std::fmt::Display for MissingConfig {
 
 impl std::error::Error for MissingConfig {}
 
+/// The file is there and cannot be read: not the same as "not configured".
+#[derive(Debug)]
+pub struct UnreadableConfig(String);
+
+impl std::fmt::Display for UnreadableConfig {
+    fn fmt(&self, output: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        output.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for UnreadableConfig {}
+
+fn not_a_file(kind: ConfigKind) -> anyhow::Error {
+    UnreadableConfig(format!("{} is not a regular file", kind.file_name())).into()
+}
+
 fn config_read_error(kind: ConfigKind, error: Error) -> anyhow::Error {
     match error.kind() {
         ErrorKind::NotFound => MissingConfig(kind).into(),
-        _ => anyhow!("read {}: {error}", kind.file_name()),
+        _ => UnreadableConfig(format!("read {}: {error}", kind.file_name())).into(),
     }
 }
 
@@ -99,7 +119,7 @@ pub fn read_config(root: &Path, kind: ConfigKind) -> Result<(Vec<u8>, String)> {
     let path = kind.path(root);
     let io = |error| config_read_error(kind, error);
     if !fs::metadata(&path).map_err(io)?.is_file() {
-        bail!("{} is not a regular file", kind.file_name());
+        return Err(not_a_file(kind));
     }
     let mut options = OpenOptions::new();
     options.read(true);
@@ -111,7 +131,7 @@ pub fn read_config(root: &Path, kind: ConfigKind) -> Result<(Vec<u8>, String)> {
     }
     let file = options.open(path).map_err(io)?;
     if !file.metadata().map_err(io)?.is_file() {
-        bail!("{} is not a regular file", kind.file_name());
+        return Err(not_a_file(kind));
     }
     let mut bytes = Vec::new();
     file.take(MAX_CONFIG_BYTES + 1)

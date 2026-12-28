@@ -11,7 +11,6 @@ mod protected;
 mod replace;
 mod target;
 
-pub(super) use protected::folded;
 pub use target::canonical_write_target;
 
 use super::bounded_read::read_text;
