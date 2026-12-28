@@ -1,8 +1,8 @@
 use super::*;
 
 fn targets(cmd: &str) -> Vec<String> {
-    let toks = shell_words::split(cmd).unwrap();
-    extract_write_targets(&toks, cmd)
+    let found = write_targets(cmd).unwrap();
+    found.into_iter().map(|target| target.path).collect()
 }
 
 #[test]
