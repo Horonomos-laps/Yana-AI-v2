@@ -136,10 +136,15 @@ impl YanaAuthorityChain {
             return self.delegated_approval(facts, subject);
         }
 
-        let (level, diagnostic) = self.control_level(facts.root);
+        let (level, mut diagnostic) = self.control_level(facts.root);
         if level >= ControlLevel::Remember && self.environment.person_present(facts.root)? {
-            if let Some(id) = self.personal_lease(facts, subject, &context.session.session_id)? {
-                return Ok(allow_lease(facts.capability, id));
+            match self.personal_lease(facts, subject, &context.session.session_id) {
+                Ok(Some(id)) => return Ok(allow_lease(facts.capability, id)),
+                Ok(None) => {}
+                // The person is there: asking them again is safe, and refusing would help nobody.
+                Err(error) => {
+                    diagnostic = Some(format!("remembered answers were not used: {error:#}"));
+                }
             }
         }
         Ok(AuthorityDecision::HumanApprovalRequired {

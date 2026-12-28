@@ -10,7 +10,7 @@ mod command_execution;
 pub mod command_isolation;
 pub mod config_trust;
 pub mod config_write;
-mod dir_handle;
+pub(crate) mod dir_handle;
 pub mod egress;
 mod envelope;
 pub mod error;

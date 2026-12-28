@@ -1,4 +1,5 @@
 use super::*;
+use std::fs;
 
 const NAMES: [&str; 2] = [".yana-ai", "private"];
 
@@ -126,6 +127,27 @@ mod on_unix {
             assert!(Folder::create(root.path(), &NAMES).is_err(), "{linked}");
         }
         assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
+    }
+
+    /// What a check followed by a use by path would miss.
+    #[test]
+    fn a_folder_swapped_for_a_link_later_is_not_followed() {
+        let (root, folder) = folder();
+        folder.append_line("a", b"one", 100).unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("a"), "keep").unwrap();
+        let moved = root.path().join("moved");
+        fs::rename(&folder.path, &moved).unwrap();
+        symlink(outside.path(), &folder.path).unwrap();
+
+        folder.append_line("a", b"two", 100).unwrap();
+        folder.replace("b", b"new").unwrap();
+        assert_eq!(text(&folder, "a"), "one\ntwo\n");
+        assert!(folder.remove("b").unwrap());
+        assert_eq!(fs::read_to_string(moved.join("a")).unwrap(), "one\ntwo\n");
+        let kept = fs::read_to_string(outside.path().join("a")).unwrap();
+        assert_eq!(kept, "keep");
+        assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 1);
     }
 
     #[test]

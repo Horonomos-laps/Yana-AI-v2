@@ -11,7 +11,7 @@ use std::path::Path;
 const FOLDER: libc::c_int = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW;
 
 #[derive(Debug)]
-pub(in crate::capability) struct Dir {
+pub(crate) struct Dir {
     file: File,
 }
 
@@ -39,9 +39,18 @@ impl Dir {
 
     /// `subdir`, made first when it does not exist.
     pub fn create_subdir(&self, name: &OsStr) -> io::Result<Self> {
+        self.make_subdir(name, 0o777)
+    }
+
+    /// The same, and one that is made here is for its owner only.
+    pub fn create_private_subdir(&self, name: &OsStr) -> io::Result<Self> {
+        self.make_subdir(name, 0o700)
+    }
+
+    fn make_subdir(&self, name: &OsStr, mode: libc::mode_t) -> io::Result<Self> {
         let text = plain(name)?;
         // SAFETY: the descriptor is open and `text` is a valid C string for the call.
-        let made = unsafe { libc::mkdirat(self.file.as_raw_fd(), text.as_ptr(), 0o777) };
+        let made = unsafe { libc::mkdirat(self.file.as_raw_fd(), text.as_ptr(), mode) };
         if made != 0 {
             let error = io::Error::last_os_error();
             if error.kind() != io::ErrorKind::AlreadyExists {
@@ -53,8 +62,18 @@ impl Dir {
 
     /// A regular file, for reading. A link is refused, and a FIFO does not block.
     pub fn open_file(&self, name: &OsStr) -> io::Result<File> {
-        let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK;
-        let file = self.open_at(&plain(name)?, flags, 0)?;
+        self.open_regular(name, libc::O_RDONLY, 0)
+    }
+
+    /// A regular file, to read it and to add to its end. Made when it does not exist, for its
+    /// owner only.
+    pub fn open_private_append(&self, name: &OsStr) -> io::Result<File> {
+        self.open_regular(name, libc::O_RDWR | libc::O_APPEND | libc::O_CREAT, 0o600)
+    }
+
+    fn open_regular(&self, name: &OsStr, flags: libc::c_int, mode: u32) -> io::Result<File> {
+        let flags = flags | libc::O_NOFOLLOW | libc::O_NONBLOCK;
+        let file = self.open_at(&plain(name)?, flags, mode)?;
         if !file.metadata()?.is_file() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,

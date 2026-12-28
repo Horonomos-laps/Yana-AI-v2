@@ -14,6 +14,7 @@ pub mod history;
 pub mod input;
 pub mod ollama_native;
 pub mod openai_compat;
+pub mod session;
 pub mod settings;
 pub mod tools;
 pub mod visible;

@@ -149,6 +149,10 @@ pub(super) fn matching_human_grant(
         return Ok(None);
     }
     let store = LeaseStore::for_human_grants(root)?;
+    // Using one needs the project's lock, which not every project is set up for.
+    if store.list()?.is_empty() {
+        return Ok(None);
+    }
     consume(&store, root, session, command)
 }
 

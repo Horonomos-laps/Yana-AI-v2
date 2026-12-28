@@ -14,20 +14,20 @@ mod portable;
 mod unix;
 
 #[cfg(not(unix))]
-pub(super) use portable::Dir;
+pub(crate) use portable::Dir;
 #[cfg(unix)]
-pub(super) use unix::Dir;
+pub(crate) use unix::Dir;
 
 /// What a name in a folder is, without following a link.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct EntryInfo {
+pub(crate) struct EntryInfo {
     pub is_dir: bool,
     pub is_file: bool,
     pub len: u64,
 }
 
 /// Device and file number: the same for every name of one file or folder.
-pub(super) type FileId = (u64, u64);
+pub(crate) type FileId = (u64, u64);
 
 impl Dir {
     /// The folder at `relative`, one step at a time. Only plain names are accepted.
