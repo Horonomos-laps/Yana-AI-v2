@@ -38,6 +38,7 @@ fn deny_ask_and_unadvertised_calls_never_reach_the_executor() {
             authority: AuthorityLayer::YanaControlPlane,
             reason: "needs approval".into(),
             shadow: None,
+            diagnostic: None,
         },
     );
     assert!(matches!(
@@ -157,6 +158,7 @@ fn a_shadow_observation_links_to_the_signed_ask_and_never_executes() {
             authority: AuthorityLayer::YanaControlPlane,
             reason: "approval needed".into(),
             shadow: Some(shadow),
+            diagnostic: None,
         },
     );
     assert!(matches!(
@@ -174,4 +176,41 @@ fn a_shadow_observation_links_to_the_signed_ask_and_never_executes() {
     assert_eq!(line["decision_id"], decision.decision_id);
     assert_eq!(line["level"], 4);
     assert!(decision.sig.is_some());
+}
+
+#[test]
+fn a_failed_shadow_write_is_reported_to_the_caller() {
+    use crate::runtime::level::{CallFacts, ControlLevel};
+
+    let root = tempfile::tempdir().unwrap();
+    let shadow = crate::runtime::ShadowApproval::for_call(
+        ControlLevel::SafeCommands,
+        &CallFacts {
+            capability: "command.execute",
+            command: Some("cargo test"),
+            path: None,
+            root: root.path(),
+            sandboxed: true,
+        },
+    )
+    .unwrap();
+    let f = Fixture::new(
+        Mode::OneTool,
+        AuthorityDecision::HumanApprovalRequired {
+            authority: AuthorityLayer::YanaControlPlane,
+            reason: "approval needed".into(),
+            shadow: Some(shadow),
+            diagnostic: None,
+        },
+    );
+    fs::create_dir_all(f.root.path().join(".yana-ai/level-shadow.jsonl")).unwrap();
+    let mut events = Vec::new();
+    let outcome = f
+        .engine
+        .run(f.request(), &CancellationToken::default(), &mut |event| {
+            events.push(event)
+        })
+        .unwrap();
+    assert!(matches!(outcome, TurnOutcome::AwaitingApproval { .. }));
+    assert!(events.iter().any(|event| matches!(event, RuntimeEvent::Diagnostic { message } if message.contains("could not record the shadow level"))));
 }

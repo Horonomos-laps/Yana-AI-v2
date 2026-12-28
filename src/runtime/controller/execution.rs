@@ -47,7 +47,7 @@ impl TurnEngine {
             return Ok(None);
         }
         let decision = crate::runtime::decision::narrow_by_intent(context, call, decision);
-        let recorded = self.record_decision(context, call, &decision)?;
+        let recorded = self.record_decision(context, call, &decision, emit)?;
         match decision {
             AuthorityDecision::Allow { .. } => {
                 let result = self.invoke(context, call, recorded, cancellation, emit)?;
@@ -58,8 +58,18 @@ impl TurnEngine {
             }
             AuthorityDecision::Deny(denial) => Err(authority_error(denial, emit)),
             AuthorityDecision::HumanApprovalRequired {
-                authority, reason, ..
-            } => Err(authority_error(AuthorityDenial { authority, reason }, emit)),
+                authority,
+                reason,
+                diagnostic,
+                ..
+            } => Err(authority_error(
+                AuthorityDenial {
+                    authority,
+                    reason,
+                    diagnostic,
+                },
+                emit,
+            )),
         }
     }
 
@@ -68,6 +78,7 @@ impl TurnEngine {
         context: &TurnContext,
         call: &ToolCall,
         decision: &AuthorityDecision,
+        emit: &mut dyn FnMut(RuntimeEvent),
     ) -> Result<RecordedDecision, TurnError> {
         let recorded = self
             .receipts
@@ -81,7 +92,9 @@ impl TurnEngine {
             if let Err(error) =
                 shadow.record(&context.session.repo_root, recorded.id(), (self.now)())
             {
-                eprintln!("[runtime] could not record the shadow level: {error:#}");
+                emit(RuntimeEvent::Diagnostic {
+                    message: format!("could not record the shadow level: {error:#}"),
+                });
             }
         }
         Ok(recorded)

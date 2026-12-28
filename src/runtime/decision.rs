@@ -27,6 +27,8 @@ impl AuthorityLayer {
 pub struct AuthorityDenial {
     pub authority: AuthorityLayer,
     pub reason: String,
+    /// Internal detail for the caller's UI, excluded from tool results.
+    pub diagnostic: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,6 +41,8 @@ pub enum AuthorityDecision {
         authority: AuthorityLayer,
         reason: String,
         shadow: Option<ShadowApproval>,
+        /// Internal detail for the caller's UI, excluded from tool results.
+        diagnostic: Option<String>,
     },
     Deny(AuthorityDenial),
 }
@@ -57,6 +61,7 @@ pub trait RuntimeAuthority: Send + Sync {
         AuthorityDecision::Deny(AuthorityDenial {
             authority: AuthorityLayer::YanaControlPlane,
             reason: "no human approval authority is available".into(),
+            diagnostic: None,
         })
     }
 }
@@ -86,6 +91,7 @@ pub(super) fn narrow_by_intent(
             authority: AuthorityLayer::YanaControlPlane,
             reason: "the call is outside the declared intent".into(),
             shadow: None,
+            diagnostic: None,
         }
     }
 }

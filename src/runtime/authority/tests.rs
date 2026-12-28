@@ -2,6 +2,8 @@ use super::*;
 use crate::runtime::{IntentDeclaration, SessionContext, TurnOrigin};
 use std::fs;
 
+mod corrections;
+
 struct Environment {
     halt: HaltStatus,
     name: Option<&'static str>,

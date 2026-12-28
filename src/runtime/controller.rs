@@ -171,13 +171,14 @@ impl TurnEngine {
             AuthorityDecision::Deny(AuthorityDenial {
                 authority: AuthorityLayer::YanaControlPlane,
                 reason: "tool was not offered to the provider".into(),
+                diagnostic: None,
             })
         };
         if cancellation.is_cancelled() {
             return Ok(ToolRound::Cancelled);
         }
         let decision = super::decision::narrow_by_intent(&request.context, &call, decision);
-        let recorded = self.record_decision(&request.context, &call, &decision)?;
+        let recorded = self.record_decision(&request.context, &call, &decision, emit)?;
         if cancellation.is_cancelled() {
             return Ok(ToolRound::Cancelled);
         }
@@ -191,8 +192,12 @@ impl TurnEngine {
                 result
             }
             AuthorityDecision::HumanApprovalRequired {
-                authority, reason, ..
+                authority,
+                reason,
+                diagnostic,
+                ..
             } => {
+                emit_diagnostic(diagnostic, emit);
                 emit(RuntimeEvent::HumanApprovalRequired {
                     call: call.clone(),
                     authority,
@@ -201,6 +206,7 @@ impl TurnEngine {
                 return Ok(ToolRound::Awaiting(call));
             }
             AuthorityDecision::Deny(denial) => {
+                emit_diagnostic(denial.diagnostic.clone(), emit);
                 emit(RuntimeEvent::ToolDenied {
                     call_id: call.id.clone(),
                     reason: denial.reason.clone(),
@@ -258,6 +264,7 @@ fn cancelled(partial: String, emit: &mut dyn FnMut(RuntimeEvent)) -> TurnOutcome
 }
 
 fn authority_error(denial: AuthorityDenial, emit: &mut dyn FnMut(RuntimeEvent)) -> TurnError {
+    emit_diagnostic(denial.diagnostic, emit);
     emit(RuntimeEvent::AuthorityDenied {
         authority: denial.authority,
         reason: denial.reason.clone(),
@@ -265,6 +272,12 @@ fn authority_error(denial: AuthorityDenial, emit: &mut dyn FnMut(RuntimeEvent)) 
     TurnError::AuthorityDenied {
         authority: denial.authority,
         reason: denial.reason,
+    }
+}
+
+fn emit_diagnostic(diagnostic: Option<String>, emit: &mut dyn FnMut(RuntimeEvent)) {
+    if let Some(message) = diagnostic {
+        emit(RuntimeEvent::Diagnostic { message });
     }
 }
 

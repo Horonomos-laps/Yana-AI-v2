@@ -1,16 +1,24 @@
 use super::log_file;
 use crate::evidence::signing::{self, Signer};
-use crate::filelock;
 use crate::runtime::checkpoint::{self, Checkpoint, Head};
-use anyhow::{bail, Context, Result};
+use anyhow::{ensure, Context, Result};
+use ed25519_dalek::VerifyingKey;
 use serde::{de::DeserializeOwned, Serialize};
-use std::fs::File;
-use std::io::{BufRead, BufReader, Read, Seek, Write};
+use std::io::Write;
 use std::path::Path;
-use std::time::Duration;
+
+pub(super) mod scan;
+mod tail;
 
 const MAX_ENTRY_BYTES: usize = 64 * 1024;
+const MAX_LINE_BYTES: usize = 2 * MAX_ENTRY_BYTES + 1;
 const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+const INTERRUPTION_SEPARATOR: u8 = 0x1e;
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static SIGNATURE_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 pub(super) trait ChainedRecord: Serialize + DeserializeOwned {
     fn chain(&self) -> ChainFields<'_>;
@@ -33,48 +41,96 @@ fn next_seq(head: &Head) -> Result<u64> {
     }
 }
 
-fn checked_head<T: ChainedRecord>(
-    file: &mut File,
-    signer: &Signer,
-) -> Result<(Option<Head>, Head)> {
-    file.rewind()?;
-    let mut reader = BufReader::new(file);
-    let mut line = Vec::new();
-    let mut previous = None;
-    let mut head = Head {
-        seq: None,
-        hash: GENESIS.into(),
-    };
-    loop {
-        line.clear();
-        if reader
-            .by_ref()
-            .take(MAX_ENTRY_BYTES as u64 + 1)
-            .read_until(b'\n', &mut line)?
-            == 0
+fn legacy_prefix_digest(line_hashes: &[String]) -> String {
+    if line_hashes.is_empty() {
+        return GENESIS.into();
+    }
+    let input = format!("YANA-LEGACY-PREFIX v2\n{}", line_hashes.join("\n"));
+    signing::sha256_hex(input.as_bytes())
+}
+
+fn link_hash(head: &Head, torn: Option<&[u8]>) -> String {
+    match torn {
+        Some(bytes) => signing::sha256_hex(
+            format!(
+                "YANA-INTERRUPTED-RECEIPT v2\n{}\n{}",
+                head.hash,
+                signing::sha256_hex(bytes)
+            )
+            .as_bytes(),
+        ),
+        None => head.hash.clone(),
+    }
+}
+
+fn normalized_line(line: &[u8]) -> &[u8] {
+    line.strip_suffix(b"\r").unwrap_or(line)
+}
+
+fn is_blank(line: &[u8]) -> bool {
+    std::str::from_utf8(line).is_ok_and(|text| text.trim().is_empty())
+}
+
+struct Entry<'a, T> {
+    line: &'a [u8],
+    torn: Option<&'a [u8]>,
+    record: T,
+}
+
+impl<'a, T: ChainedRecord> Entry<'a, T> {
+    fn parse(line: &'a [u8]) -> Result<Self> {
+        let (torn, json) = match line
+            .iter()
+            .rposition(|&byte| byte == INTERRUPTION_SEPARATOR)
         {
-            return Ok((previous, head));
-        }
-        if line.len() > MAX_ENTRY_BYTES || line.pop() != Some(b'\n') {
-            bail!("receipt log contains an oversized or incomplete record");
-        }
-        let record: T = serde_json::from_slice(&line).context("invalid receipt log record")?;
-        let fields = record.chain();
-        let seq = next_seq(&head)?;
-        if fields.seq != Some(seq)
-            || fields.prev_hash != Some(&head.hash)
-            || fields.key_id != Some(signer.key_id())
-        {
-            bail!("receipt chain does not link at sequence {seq}");
-        }
-        let sig = fields.sig.context("unsigned receipt record")?;
-        signing::verify_hex(&signer.public_key(), &record.signing_bytes(), sig)
-            .with_context(|| format!("invalid receipt signature at sequence {seq}"))?;
-        previous = Some(head);
-        head = Head {
-            seq: Some(seq),
-            hash: signing::sha256_hex(&line),
+            Some(0) => anyhow::bail!("receipt interruption has no evidence bytes"),
+            Some(index) => (Some(&line[..index]), &line[index + 1..]),
+            None => (None, line),
         };
+        ensure!(json.len() < MAX_ENTRY_BYTES, "oversized receipt record");
+        let record = serde_json::from_slice(json).context("invalid receipt log record")?;
+        Ok(Self { line, torn, record })
+    }
+
+    fn is_legacy(&self) -> bool {
+        let fields = self.record.chain();
+        self.torn.is_none()
+            && fields.sig.is_none()
+            && fields.seq.is_none()
+            && fields.prev_hash.is_none()
+            && fields.key_id.is_none()
+    }
+
+    fn check_link(&self, previous: &Head) -> Result<()> {
+        let seq = next_seq(previous)?;
+        let fields = self.record.chain();
+        ensure!(
+            fields.sig.is_some(),
+            "unsigned receipt record at sequence {seq}"
+        );
+        ensure!(
+            fields.seq == Some(seq) && fields.prev_hash == Some(&link_hash(previous, self.torn)),
+            "receipt chain does not link at sequence {seq}"
+        );
+        Ok(())
+    }
+
+    fn verify(&self, key: &VerifyingKey, key_id: &str) -> Result<Head> {
+        let fields = self.record.chain();
+        let seq = fields.seq.context("receipt has no sequence")?;
+        let sig = fields.sig.context("unsigned receipt record")?;
+        ensure!(
+            fields.key_id == Some(key_id),
+            "untrusted receipt key at sequence {seq}"
+        );
+        #[cfg(test)]
+        SIGNATURE_CHECKS.with(|count| count.set(count.get() + 1));
+        signing::verify_hex(key, &self.record.signing_bytes(), sig)
+            .with_context(|| format!("invalid receipt signature at sequence {seq}"))?;
+        Ok(Head {
+            seq: Some(seq),
+            hash: signing::sha256_hex(self.line),
+        })
     }
 }
 
@@ -83,34 +139,28 @@ pub(super) fn append<T: ChainedRecord>(
     name: &str,
     state: &Path,
     signer: &Signer,
-    mut record: T,
+    record: T,
 ) -> Result<()> {
     let path = root.join(".yana-ai").join(name);
     let checkpoint = Checkpoint::for_log(state, &path)?;
     let mut file = log_file::open(root, name)?;
-    if !filelock::lock_exclusive(&file, Duration::ZERO) {
-        bail!("cannot lock receipt log {}", path.display());
-    }
+    log_file::lock(&file, name)?;
     log_file::check_visible(&file, &path)?;
-    let (previous, head) = checked_head::<T>(&mut file, signer)?;
     let pinned = checkpoint.read()?;
+    let tail = tail::read::<T>(&mut file, signer, pinned.is_some())?;
     if let Some(pinned) = &pinned {
-        checkpoint::check(pinned, previous.as_ref(), &head)?;
+        checkpoint::check(pinned, tail.previous.as_ref(), &tail.head)?;
+    } else {
+        ensure!(
+            tail.torn.is_empty(),
+            "interrupted receipt has no private checkpoint"
+        );
     }
+    let (line, head) = signed_line(record, signer, &tail)?;
     // Pin the empty or recovered head first. Otherwise two consecutive
     // checkpoint failures could put the log two records ahead of its pin.
-    if pinned.as_ref() != Some(&head) {
-        checkpoint.write(&head)?;
-    }
-
-    let seq = next_seq(&head)?;
-    record.set_chain(seq, head.hash, signer.key_id().to_string());
-    record.set_sig(signer.sign_hex(&record.signing_bytes()));
-    let mut line = serde_json::to_vec(&record)?;
-    let hash = signing::sha256_hex(&line);
-    line.push(b'\n');
-    if line.len() > MAX_ENTRY_BYTES {
-        bail!("receipt exceeds {MAX_ENTRY_BYTES} byte limit");
+    if pinned.as_ref() != Some(&tail.head) {
+        checkpoint.write(&tail.head)?;
     }
     file.write_all(&line)
         .context("cannot append signed receipt")?;
@@ -118,10 +168,47 @@ pub(super) fn append<T: ChainedRecord>(
     checkpoint::sync_dir(&root.join(".yana-ai"))?;
     log_file::check_visible(&file, &path)?;
     checkpoint
-        .write(&Head {
-            seq: Some(seq),
-            hash,
-        })
+        .write(&head)
         .context("receipt written but its checkpoint could not be saved")?;
     log_file::check_visible(&file, &path)
+}
+
+fn signed_line<T: ChainedRecord>(
+    mut record: T,
+    signer: &Signer,
+    tail: &scan::Tail,
+) -> Result<(Vec<u8>, Head)> {
+    let seq = next_seq(&tail.head)?;
+    let torn = (!tail.torn.is_empty()).then_some(tail.torn.as_slice());
+    record.set_chain(
+        seq,
+        link_hash(&tail.head, torn),
+        signer.key_id().to_string(),
+    );
+    record.set_sig(signer.sign_hex(&record.signing_bytes()));
+    let json = serde_json::to_vec(&record)?;
+    ensure!(
+        json.len() < MAX_ENTRY_BYTES,
+        "receipt exceeds {MAX_ENTRY_BYTES} byte limit"
+    );
+    let mut line = Vec::new();
+    if let Some(bytes) = torn {
+        ensure!(
+            bytes.len() + json.len() + 2 <= MAX_LINE_BYTES,
+            "interrupted receipt exceeds {MAX_LINE_BYTES} byte limit"
+        );
+        line.extend_from_slice(bytes);
+        line.push(INTERRUPTION_SEPARATOR);
+    }
+    line.extend_from_slice(&json);
+    let hash = signing::sha256_hex(&line);
+    let mut append = line.split_off(torn.map_or(0, <[u8]>::len));
+    append.push(b'\n');
+    Ok((
+        append,
+        Head {
+            seq: Some(seq),
+            hash,
+        },
+    ))
 }

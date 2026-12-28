@@ -137,6 +137,7 @@ fn denial() -> AuthorityDenial {
     AuthorityDenial {
         authority: AuthorityLayer::GiamThi,
         reason: "stand-in denial".into(),
+        diagnostic: None,
     }
 }
 

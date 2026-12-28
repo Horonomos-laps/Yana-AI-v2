@@ -3,11 +3,11 @@
 use super::decision::{command_text, narrow_by_intent};
 use super::human_grant::{matching_human_grant, GRANTABLE_CAPABILITY};
 use super::level::{app_grant_may_cover, CallFacts, ControlLevel};
-use super::level_rules::dangerous_command;
 use super::{
     AuthorityDecision, AuthorityDenial, AuthorityLayer, LevelStore, RuntimeAuthority,
     ShadowApproval, TurnContext,
 };
+use crate::capability::command::validate_command;
 use crate::capability::file_mutation::canonical_write_target;
 use crate::capability::lease::{is_human_grant_subject, LeaseStore};
 use crate::model::tool::ToolCall;
@@ -15,49 +15,8 @@ use anyhow::Result;
 use std::path::Path;
 use std::sync::Arc;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HaltStatus {
-    Clear,
-    Active,
-    Unknown,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RegisteredCapability {
-    pub name: String,
-    pub requires_human_approval: bool,
-}
-
-/// Trusted code implements these checks. No context field or model argument
-/// can attest to HALT, capability availability, isolation or human approval.
-pub trait AuthorityEnvironment: Send + Sync {
-    fn halt_status(&self, root: &Path) -> Result<HaltStatus>;
-    fn capability(
-        &self,
-        context: &TurnContext,
-        call: &ToolCall,
-    ) -> Result<Option<RegisteredCapability>>;
-
-    /// Verify the person's decision against this turn and exact tool payload.
-    fn confirmed_approval(&self, _context: &TurnContext, _call: &ToolCall) -> Result<bool> {
-        Ok(false)
-    }
-
-    /// True only when the app can establish that the person is present.
-    fn person_present(&self, _root: &Path) -> Result<bool> {
-        Ok(false)
-    }
-
-    fn commands_are_isolated(&self) -> bool {
-        false
-    }
-
-    /// Only supply a lease store if grants in it can be trusted. A raw lease
-    /// file in an untrusted workspace is not proof of a grant.
-    fn delegated_lease_store(&self, _root: &Path) -> Result<Option<LeaseStore>> {
-        Ok(None)
-    }
-}
+mod environment;
+pub use environment::{AuthorityEnvironment, HaltStatus, RegisteredCapability};
 
 pub struct YanaAuthorityChain {
     environment: Arc<dyn AuthorityEnvironment>,
@@ -85,10 +44,11 @@ impl YanaAuthorityChain {
     ) -> AuthorityDecision {
         match self.checked_decision(context, call, human_answered) {
             Ok(decision) => decision,
-            Err(error) => {
-                eprintln!("[authority] could not establish tool authority: {error:#}");
-                deny("tool authority could not be verified")
-            }
+            Err(error) => AuthorityDecision::Deny(AuthorityDenial {
+                authority: AuthorityLayer::YanaControlPlane,
+                reason: "tool authority could not be verified".into(),
+                diagnostic: Some(format!("could not establish tool authority: {error:#}")),
+            }),
         }
     }
 
@@ -175,7 +135,7 @@ impl YanaAuthorityChain {
             return self.delegated_approval(facts, subject);
         }
 
-        let level = self.control_level(facts.root);
+        let (level, diagnostic) = self.control_level(facts.root);
         if level >= ControlLevel::Remember && self.environment.person_present(facts.root)? {
             if let Some(id) = self.personal_lease(facts, subject, &context.session.session_id)? {
                 return Ok(allow_lease(facts.capability, id));
@@ -185,20 +145,23 @@ impl YanaAuthorityChain {
             authority: AuthorityLayer::YanaControlPlane,
             reason: "the capability requires explicit human approval".into(),
             shadow: ShadowApproval::for_call(level, facts),
+            diagnostic,
         })
     }
 
-    fn control_level(&self, root: &Path) -> ControlLevel {
+    fn control_level(&self, root: &Path) -> (ControlLevel, Option<String>) {
         let Some(store) = &self.levels else {
-            return ControlLevel::Strict;
+            return (ControlLevel::Strict, None);
         };
         match store.read(root) {
-            Ok(Some(record)) => record.level,
-            Ok(None) => ControlLevel::default(),
-            Err(error) => {
-                eprintln!("[authority] using strict control level: {error:#}");
-                ControlLevel::Strict
-            }
+            Ok(record) => (
+                record.map_or_else(ControlLevel::default, |record| record.level),
+                None,
+            ),
+            Err(error) => (
+                ControlLevel::Strict,
+                Some(format!("using strict control level: {error:#}")),
+            ),
         }
     }
 
@@ -249,14 +212,15 @@ impl YanaAuthorityChain {
 
 impl RuntimeAuthority for YanaAuthorityChain {
     fn preflight_turn(&self, context: &TurnContext) -> Result<(), AuthorityDenial> {
-        match self.environment.halt_status(&context.session.repo_root) {
+        let diagnostic = match self.environment.halt_status(&context.session.repo_root) {
             Ok(HaltStatus::Clear) => return Ok(()),
-            Ok(HaltStatus::Active | HaltStatus::Unknown) => (),
-            Err(error) => eprintln!("[authority] could not check HALT: {error:#}"),
-        }
+            Ok(HaltStatus::Active | HaltStatus::Unknown) => None,
+            Err(error) => Some(format!("could not check HALT: {error:#}")),
+        };
         Err(AuthorityDenial {
             authority: AuthorityLayer::GiamThi,
             reason: "HALT is active or cannot be proven absent".into(),
+            diagnostic,
         })
     }
 
@@ -271,10 +235,9 @@ impl RuntimeAuthority for YanaAuthorityChain {
 
 fn protected_floor(facts: &CallFacts<'_>) -> Option<AuthorityDecision> {
     match facts.capability {
-        GRANTABLE_CAPABILITY => match facts.command {
-            None => Some(deny("the command could not be read")),
-            Some(command) => dangerous_command(command)
-                .map(|_| deny("the command is blocked by the runtime guard")),
+        GRANTABLE_CAPABILITY => match facts.command.map(validate_command) {
+            None | Some(Err(_)) => Some(deny("the command could not be parsed")),
+            Some(Ok(validated)) => validated.guard_verdict.map(deny),
         },
         "file.write" | "file.patch"
             if facts
@@ -310,6 +273,7 @@ fn deny(reason: &str) -> AuthorityDecision {
     AuthorityDecision::Deny(AuthorityDenial {
         authority: AuthorityLayer::YanaControlPlane,
         reason: reason.into(),
+        diagnostic: None,
     })
 }
 

@@ -13,6 +13,10 @@ pub enum RuntimeEvent {
         authority: AuthorityLayer,
         reason: String,
     },
+    /// Internal runtime detail for the caller's UI.
+    Diagnostic {
+        message: String,
+    },
     MessageStarted,
     TextDelta(String),
     ToolRequested(ToolCall),

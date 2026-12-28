@@ -5,6 +5,11 @@ use std::io::Write;
 use std::path::Path;
 use tempfile::TempDir;
 
+#[cfg(unix)]
+mod append;
+#[cfg(unix)]
+mod verification;
+
 pub(crate) fn test_store(state: &Path) -> ReceiptStore {
     // This fixed test key is used only inside the test's private directory.
     let mut options = fs::OpenOptions::new();
@@ -148,7 +153,7 @@ fn signatures_link_the_allow_start_and_completion_without_recording_raw_io() {
 
 #[cfg(unix)]
 #[test]
-fn refuses_a_forged_prefix_and_a_torn_tail() {
+fn refuses_a_forged_prefix_and_a_complete_damaged_tail() {
     let f = Fixture::new();
     f.decide().unwrap();
     f.decide().unwrap();
@@ -160,12 +165,12 @@ fn refuses_a_forged_prefix_and_a_torn_tail() {
         .unwrap_err()
         .to_string()
         .contains("invalid receipt signature"));
-    fs::write(&path, format!("{original}{{\"broken\":")).unwrap();
+    fs::write(&path, format!("{original}{{\"broken\":\n")).unwrap();
     assert!(f
         .decide()
         .unwrap_err()
         .to_string()
-        .contains("incomplete record"));
+        .contains("invalid receipt log record"));
 }
 
 #[cfg(unix)]

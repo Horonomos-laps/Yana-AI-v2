@@ -1,6 +1,11 @@
 use super::*;
 
 #[test]
+fn capital_sharp_s_is_folded_in_protected_program_names() {
+    assert!(dangerous_command("ẞh host").is_some());
+}
+
+#[test]
 fn dangerous_commands_are_named() {
     for command in [
         "rm -rf build",

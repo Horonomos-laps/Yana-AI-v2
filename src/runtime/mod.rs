@@ -26,5 +26,6 @@ pub use level_shadow::{ShadowApproval, MAX_ENFORCED_LEVEL};
 pub use level_store::{LevelRecord, LevelStore};
 pub use origin::{TurnContext, TurnOrigin};
 pub use outcome::TurnOutcome;
+pub use receipt::verify;
 pub use request::TurnRequest;
 pub use session_context::SessionContext;

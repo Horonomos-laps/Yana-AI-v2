@@ -1,11 +1,12 @@
 //! Remember a person's answer as an exact lease in their private store.
 
 use super::decision::command_text;
-use super::level_rules::{dangerous_command, fold, is_opaque_command};
+use super::level_rules::{dangerous_command, is_opaque_command};
 use super::{AuthorityEnvironment, TurnContext};
 use crate::capability::command::tokenize_command;
 use crate::capability::lease::{Lease, LeaseStore, HUMAN_GRANT_SUBJECT_PREFIX};
 use crate::capability::program_path::is_bare_name;
+use crate::guard::same_name::folded;
 use crate::model::tool::ToolCall;
 use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
@@ -47,7 +48,7 @@ pub fn project_code_warning(call: &ToolCall) -> Option<&'static str> {
     let command = command_text(call)?;
     let argv = tokenize_command(&command).ok()?;
     let program = Path::new(argv.first()?).file_name()?.to_str()?;
-    PROJECT_CODE_RUNNERS.contains(&fold(program).as_str()).then_some(
+    PROJECT_CODE_RUNNERS.contains(&folded(program).as_str()).then_some(
         "this command runs code from the project folder; later edits to it will run without asking again",
     )
 }
@@ -70,7 +71,7 @@ fn rememberable_command(command: &str) -> Result<()> {
     ensure!(
         dangerous_command(command).is_none()
             && !is_opaque_command(command)
-            && !NEVER_REMEMBER_PROGRAMS.contains(&fold(program).as_str()),
+            && !NEVER_REMEMBER_PROGRAMS.contains(&folded(program).as_str()),
         "this command requires approval each time"
     );
     Ok(())

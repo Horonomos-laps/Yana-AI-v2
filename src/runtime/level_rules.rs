@@ -8,97 +8,11 @@
 //! are never approved by a level, and never by the away mode either.
 
 use crate::capability::command::tokenize_command;
+use crate::guard::same_name::folded;
 use std::path::{Component, Path};
 
-/// Programs that delete, move, change permissions or reach outside the
-/// project. Matched on the program's file name, so `/bin/rm` counts too.
-const DANGEROUS_PROGRAMS: &[&str] = &[
-    "rm",
-    "rmdir",
-    "mv",
-    "dd",
-    "mkfs",
-    "chmod",
-    "chown",
-    "sudo",
-    "doas",
-    "kill",
-    "pkill",
-    "launchctl",
-    "systemctl",
-    "gh",
-    "curl",
-    "wget",
-    "ssh",
-    "scp",
-    "rsync",
-    "docker",
-    "kubectl",
-    "terraform",
-    // Reads and changes the Keychain, where provider keys are stored.
-    "security",
-];
-
-/// Shells and interpreters run whatever they are handed, so the command text
-/// says nothing about what will happen. Never approved by a level.
-const OPAQUE_PROGRAMS: &[&str] = &[
-    "sh",
-    "bash",
-    "zsh",
-    "fish",
-    "dash",
-    "ksh",
-    "env",
-    "xargs",
-    "eval",
-    "exec",
-    "nohup",
-    "time",
-    "timeout",
-    "watch",
-    "nice",
-    "arch",
-    "caffeinate",
-    "stdbuf",
-    "node",
-    "deno",
-    "bun",
-    "ruby",
-    "perl",
-    "php",
-    "lua",
-    "osascript",
-    "open",
-];
-
-/// Package managers and the subcommands that change what is installed or published.
-const PACKAGE_CHANGES: &[(&str, &[&str])] = &[
-    (
-        "npm",
-        &[
-            "install",
-            "i",
-            "add",
-            "uninstall",
-            "publish",
-            "update",
-            "ci",
-        ],
-    ),
-    (
-        "pnpm",
-        &["install", "i", "add", "remove", "publish", "update"],
-    ),
-    ("yarn", &["install", "add", "remove", "publish", "upgrade"]),
-    ("pip", &["install", "uninstall"]),
-    ("pip3", &["install", "uninstall"]),
-    (
-        "cargo",
-        &["install", "publish", "add", "remove", "yank", "update"],
-    ),
-    ("brew", &["install", "uninstall", "upgrade", "tap"]),
-    ("go", &["install", "get"]),
-];
+mod programs;
+use programs::{DANGEROUS_PROGRAMS, OPAQUE_PROGRAMS, PACKAGE_CHANGES};
 
 /// Our own commands that change who may do what: the control level, leases,
 /// the away mode and the authority records, plus `os` (which holds the stored
@@ -231,11 +145,6 @@ const SENSITIVE_FILES: &[&str] = &[
 /// Extensions of files that hold keys or certificates.
 const SECRET_EXTENSIONS: &[&str] = &["pem", "key", "p12", "pfx", "crt"];
 
-pub(super) fn fold(name: &str) -> String {
-    // Expands aliases such as long s and Latin ligatures before lowercasing.
-    name.to_uppercase().to_lowercase()
-}
-
 fn program_name(program: &str) -> &str {
     program.rsplit(['/', '\\']).next().unwrap_or(program)
 }
@@ -261,8 +170,8 @@ pub(super) fn dangerous_command(command: &str) -> Option<String> {
         return Some("the command could not be parsed".into());
     };
     // A case-insensitive volume runs `SECURITY` too.
-    let lower = fold(&program);
-    let first = first.as_deref().map(fold);
+    let lower = folded(&program);
+    let first = first.as_deref().map(folded);
     if DANGEROUS_PROGRAMS.contains(&lower.as_str()) {
         return Some(format!(
             "'{program}' deletes, moves, changes permissions or reaches outside the project"
@@ -307,7 +216,7 @@ pub(super) fn is_opaque_command(command: &str) -> bool {
         if !program.is_ascii() {
             return true;
         }
-        let program = fold(&program);
+        let program = folded(&program);
         // `find -exec` runs whatever follows, like a shell does.
         let runs_others = program == "find"
             && first
@@ -360,7 +269,7 @@ pub(super) fn is_sensitive_path(relative: &Path) -> bool {
         if !name.is_ascii() {
             return true;
         }
-        parts.push(fold(name));
+        parts.push(folded(name));
     }
     let Some(file) = parts.last() else {
         return true;

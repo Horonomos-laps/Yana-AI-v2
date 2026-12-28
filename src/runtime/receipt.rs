@@ -1,9 +1,19 @@
 //! Signed authority and execution receipts for a workspace. A private
-//! checkpoint pins each log's head, and writes validate the chain before use.
+//! checkpoint pins each log's head. Normal appends check the tail and its pin.
+//! An unsigned legacy prefix uses the original v2 digest. Its bytes are bound
+//! to the first signed receipt, and its authorship remains unverified.
+//!
+//! Recovery verifies every complete record and the private checkpoint before
+//! touching an unterminated tail. It leaves the torn bytes in place and appends
+//! ASCII Record Separator (0x1e), the signed receipt JSON, and LF on the same
+//! physical line. The signed `prev_hash` binds both the preceding head and the
+//! exact torn bytes under a separate domain. Later receipts link to the entire
+//! physical line. A reader can identify the interruption even after more appends.
 
 mod chain;
 pub(super) mod log_file;
 mod record;
+pub mod verify;
 
 use super::{AuthorityDecision, AuthorityLayer, TurnContext};
 use crate::evidence::signing::{self, Signer};
