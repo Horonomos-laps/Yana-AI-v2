@@ -1,5 +1,5 @@
 use super::*;
-use crate::trust::{cli, MissingConfig, MAX_CONFIG_BYTES};
+use crate::capability::config_trust::{confirm, MissingConfig, MAX_CONFIG_BYTES};
 use std::path::PathBuf;
 
 #[path = "tests/confirmation.rs"]
