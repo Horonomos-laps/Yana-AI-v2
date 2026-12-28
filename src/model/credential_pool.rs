@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 const DEFAULT_RATE_LIMIT_COOLDOWN: Duration = Duration::from_secs(60);
 const MIN_RATE_LIMIT_COOLDOWN: Duration = Duration::from_secs(1);
 const QUOTA_COOLDOWN: Duration = Duration::from_secs(3600);
-const FORBIDDEN_COOLDOWN: Duration = Duration::from_secs(3600);
+pub(super) const FORBIDDEN_COOLDOWN: Duration = Duration::from_secs(3600);
 
 pub trait Clock: Send + Sync {
     fn now(&self) -> Instant;
