@@ -4,9 +4,10 @@
 //! This is not a signature. Every field is a freshly observed value or `None`, never a
 //! placeholder for something that was not collected.
 
+use super::bounded_read::open_regular;
 use super::error::CapabilityError;
 use sha2::{Digest, Sha256};
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
 use std::time::SystemTime;
@@ -61,25 +62,6 @@ fn io_error(action: &str, path: &Path, error: io::Error) -> CapabilityError {
     CapabilityError::Io {
         detail: format!("evidence: {action} {}: {error}", path.display()),
     }
-}
-
-/// Opening a FIFO must not block, and a device has no meaningful content to hash.
-fn open_regular(path: &Path) -> io::Result<File> {
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK);
-    }
-    let file = options.open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "not a regular file",
-        ));
-    }
-    Ok(file)
 }
 
 fn hash(file: &mut File) -> io::Result<(u64, String)> {
