@@ -16,6 +16,7 @@ pub mod evidence;
 pub mod file_mutation;
 pub mod file_patch;
 pub mod lease;
+pub mod lsp_config;
 pub mod mcp_config;
 pub mod patch;
 pub mod program_path;
