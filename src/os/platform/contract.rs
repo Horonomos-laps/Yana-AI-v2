@@ -27,7 +27,9 @@ pub struct IsolationPlan {
     pub write_denied_entries: Vec<PathBuf>,
     pub read_denied_paths: Vec<PathBuf>,
     /// A subtree paired with a caller-supplied, trusted SBPL regular expression.
-    pub write_denied_patterns: Vec<(PathBuf, &'static str)>,
+    pub write_denied_patterns: Vec<(PathBuf, String)>,
+    /// Prevent new filesystem aliases from bypassing path-based rules.
+    pub deny_hard_links: bool,
     /// Restricts app control, specified system services, terminal devices,
     /// and signalling or inspecting processes outside the sandbox.
     pub deny_system_reach: bool,

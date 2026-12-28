@@ -37,12 +37,12 @@ fn write_allowed_paths_deny_first_then_narrow_allow() {
 fn unusual_paths_and_patterns_are_opaque_profile_parameters() {
     let path = "/tmp/a space \\\") (allow file-write*) ;\n=日本語";
     let pattern = r#"") (allow file-write*) ;"#;
-    let build = |folder: &str, pattern| {
+    let build = |folder: &str, pattern: &str| {
         build_profile(&IsolationPlan {
             write_allowed_paths: vec![folder.into()],
             write_denied_paths: vec![folder.into()],
             write_denied_entries: vec![folder.into()],
-            write_denied_patterns: vec![(folder.into(), pattern)],
+            write_denied_patterns: vec![(folder.into(), pattern.into())],
             read_denied_paths: vec![folder.into()],
             ..IsolationPlan::default()
         })
@@ -62,7 +62,7 @@ fn protections_come_after_the_allows_so_they_win() {
         write_denied_paths: vec!["/p/protected/hooks".into()],
         write_denied_entries: vec!["/p/protected".into()],
         read_denied_paths: vec!["/p/private".into()],
-        write_denied_patterns: vec![("/p".into(), "/[.]protected(/|$)")],
+        write_denied_patterns: vec![("/p".into(), "/[.]protected(/|$)".into())],
         deny_system_reach: true,
         ..IsolationPlan::default()
     };

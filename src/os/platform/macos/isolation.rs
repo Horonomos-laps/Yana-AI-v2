@@ -6,7 +6,7 @@ use anyhow::{bail, Context, Result};
 
 use super::super::contract::IsolationPlan;
 #[cfg(target_os = "macos")]
-use super::super::{capabilities::Support, contract::IsolationBackend, host::program::runner};
+use super::super::{capabilities::Support, contract::IsolationBackend, runner};
 
 const SANDBOX_EXEC_PATH: &str = "/usr/bin/sandbox-exec";
 
@@ -135,6 +135,9 @@ fn build_profile(plan: &IsolationPlan) -> Result<Profile> {
             "(deny file-write* (require-all (subpath {folder}) (regex {pattern})))"
         ));
     }
+    if plan.deny_hard_links {
+        profile.rules.push_str("(deny file-link)");
+    }
     profile.paths("deny file-read*", "subpath", &plan.read_denied_paths)?;
     if plan.deny_system_reach {
         for rule in SYSTEM_REACH_RULES {
@@ -148,7 +151,10 @@ const SYSTEM_REACH_RULES: &[&str] = &[
     "(deny appleevent-send)",
     "(deny lsopen)",
     "(deny user-preference-write)",
-    "(deny mach-lookup (global-name \"com.apple.SecurityServer\") (global-name \"com.apple.securityd.xpc\") (global-name \"com.apple.pasteboard.1\"))",
+    "(deny mach-lookup mach-register mach-cross-domain-lookup mach-per-user-lookup)",
+    "(deny ipc-posix*)",
+    "(deny darwin-notification-post distributed-notification-post)",
+    "(deny sysctl-write nvram-set nvram-delete iokit-set-properties)",
     "(deny signal)",
     "(allow signal (target same-sandbox))",
     "(deny process-info*)",

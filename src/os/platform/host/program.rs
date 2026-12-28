@@ -4,9 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 use std::time::Instant;
 
-// Keep the runtime and library on the same bounded process runner.
-#[path = "../../../bin/yana-rt/program/runner.rs"]
-pub(in crate::os) mod runner;
+use super::super::runner;
 
 pub type Probe<'a> = &'a (dyn Fn(ProbeProgram, &[&str], Instant) -> Option<String> + Sync);
 
@@ -83,7 +81,7 @@ pub(in crate::os) fn probe_stdout(
     })
 }
 
-pub(in crate::os) fn fixed_stdout(
+pub(crate) fn fixed_stdout(
     path: &Path,
     cwd: &Path,
     args: &[&str],

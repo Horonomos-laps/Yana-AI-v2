@@ -7,6 +7,9 @@ pub mod host;
 #[cfg(any(test, target_os = "macos"))]
 pub mod macos;
 pub mod profile;
+#[cfg(any(unix, windows))]
+#[doc(hidden)]
+pub mod runner;
 
 use contract::{AcceleratorBackend, IsolationBackend, TelemetryBackend};
 

@@ -6,6 +6,8 @@
 
 mod bounded_read;
 pub mod command;
+mod command_execution;
+pub mod command_isolation;
 pub mod config_trust;
 pub mod config_write;
 mod envelope;
@@ -13,10 +15,15 @@ pub mod error;
 pub mod evidence;
 pub mod file_mutation;
 pub mod file_patch;
+pub mod git;
 pub mod lease;
 pub mod patch;
 pub mod program_path;
 pub mod repo;
+pub mod system;
 pub mod untrusted;
 
+pub use command_execution::{execute_command, CommandOutcome, COMMANDS_ARE_ISOLATED};
 pub use error::CapabilityError;
+pub use git::{git_diff, git_diff_path, git_status};
+pub use system::host_summary;
