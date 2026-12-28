@@ -15,6 +15,7 @@ pub mod error;
 pub mod evidence;
 pub mod file_mutation;
 pub mod file_patch;
+pub mod harness;
 pub mod lease;
 pub mod lsp_config;
 pub mod mcp_config;
