@@ -101,5 +101,20 @@ fn on_unix(_root: &Path) -> bool {
     cfg!(unix)
 }
 
+/// For tests of what is built on this list.
+#[cfg(test)]
+pub(crate) mod testing {
+    use crate::capability::config_trust::{testing, ConfigKind};
+    use std::path::{Path, PathBuf};
+
+    pub fn project_with(kind: ConfigKind, text: &str) -> (tempfile::TempDir, PathBuf) {
+        testing::project_with(kind, text)
+    }
+
+    pub fn confirm_search(root: &Path) {
+        testing::confirm(root, ConfigKind::WebSearch);
+    }
+}
+
 #[cfg(test)]
 mod tests;

@@ -1,4 +1,4 @@
-//! The connections to model providers: one `ChatProvider` per kind of API.
+//! Chat. The connections to model providers are here: one `ChatProvider` per kind of API.
 //!
 //! What they share is here once. `http` decides where a request may go and how long it may
 //! take, `stream` reads a streamed answer within limits, and `answer` decides whether what
@@ -9,6 +9,8 @@ pub mod gemini;
 pub mod gen_options;
 pub mod ollama_native;
 pub mod openai_compat;
+pub mod tools;
+pub mod visible;
 
 mod answer;
 mod failure;
