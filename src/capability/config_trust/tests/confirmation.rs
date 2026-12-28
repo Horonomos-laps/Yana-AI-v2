@@ -3,7 +3,7 @@ use std::io::{self, BufRead, Cursor};
 
 fn confirm(fx: &Fixture, interactive: bool, typed: &str) -> Result<bool> {
     let mut shown = Vec::new();
-    let result = cli::confirm_and_allow(
+    let result = confirm::confirm_and_allow(
         &fx.store,
         &fx.root,
         WEB,
@@ -35,12 +35,12 @@ fn only_a_person_at_a_terminal_typing_yes_can_confirm() {
 fn review_filters_terminal_controls_and_enforces_its_size_limit() {
     let fx = Fixture::new();
     fx.rewrite(WEB, &format!("{SEARCH}\u{1b}[2J\u{7}"));
-    let (shown, _) = cli::review_text(&fx.root, WEB).unwrap();
+    let (shown, _) = confirm::review_text(&fx.root, WEB).unwrap();
     assert!(shown.contains("?[2J?"));
     assert!(!shown.contains(['\u{1b}', '\u{7}']));
-    let maximum = " ".repeat(cli::MAX_REVIEW_BYTES);
+    let maximum = " ".repeat(confirm::MAX_REVIEW_BYTES);
     fx.rewrite(WEB, &maximum);
-    assert!(cli::review_text(&fx.root, WEB).is_ok());
+    assert!(confirm::review_text(&fx.root, WEB).is_ok());
     fx.rewrite(WEB, &(maximum + " "));
     let error = confirm(&fx, true, "yes\n").unwrap_err();
     assert_eq!(
@@ -51,7 +51,7 @@ fn review_filters_terminal_controls_and_enforces_its_size_limit() {
 
 #[test]
 fn invisible_and_direction_characters_are_shown_as_question_marks() {
-    let shown = cli::printable("a\u{202e}b\u{200b}c\u{2028}d\u{feff}e\u{1b}f\ng");
+    let shown = confirm::printable("a\u{202e}b\u{200b}c\u{2028}d\u{feff}e\u{1b}f\ng");
     assert_eq!(shown, "a?b?c?d?e?f\ng");
 }
 
@@ -84,8 +84,9 @@ fn a_file_rewritten_while_the_person_reads_is_refused() {
         path: WEB.path(&fx.root),
         typed: Cursor::new(b"yes\n"),
     };
-    let error = cli::confirm_and_allow(&fx.store, &fx.root, WEB, true, &mut input, &mut Vec::new())
-        .unwrap_err();
+    let error =
+        confirm::confirm_and_allow(&fx.store, &fx.root, WEB, true, &mut input, &mut Vec::new())
+            .unwrap_err();
     assert!(error.to_string().contains("changed after it was shown"));
     assert!(fx.trusted(WEB).is_err());
     assert!(!fx.record_path().exists());
@@ -94,7 +95,7 @@ fn a_file_rewritten_while_the_person_reads_is_refused() {
 #[test]
 fn the_hash_a_person_is_shown_is_the_one_that_is_recorded() {
     let fx = Fixture::new();
-    let (shown, hash) = cli::review_text(&fx.root, WEB).unwrap();
+    let (shown, hash) = confirm::review_text(&fx.root, WEB).unwrap();
     assert!(shown.ends_with(&format!("sha256 {hash}")));
     assert!(allow_hash(&fx.store, &fx.root, WEB, &hash).unwrap());
     assert_eq!(

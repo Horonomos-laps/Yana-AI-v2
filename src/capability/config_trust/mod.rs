@@ -1,10 +1,16 @@
 //! A person confirms the exact bytes of repository-supplied configuration.
+//!
+//! `.yana-ai/web-search.json`, `mcp-servers.json` and `lsp-servers.json` live inside the project,
+//! so a project you only cloned can ship them: they name a host that receives your queries, or a
+//! program that will be run. None is used until a person has confirmed that exact content. The
+//! confirmation is the file's SHA-256, kept outside the project. No record, another hash, an
+//! unreadable store or a store inside the project all mean "not trusted".
 
-mod cli;
-pub(super) mod lease;
+mod confirm;
 mod record;
 
-pub(super) use cli::TrustAction;
+pub use confirm::{confirm_and_allow, review_text};
+pub use record::{allow_hash, revoke, store_dir, trusted_bytes};
 
 use anyhow::{anyhow, bail, Result};
 use sha2::{Digest, Sha256};
@@ -15,16 +21,16 @@ use std::path::{Path, PathBuf};
 const MAX_CONFIG_BYTES: u64 = 64 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ConfigKind {
+pub enum ConfigKind {
     WebSearch,
     McpServers,
     LspServers,
 }
 
 impl ConfigKind {
-    const ALL: [Self; 3] = [Self::WebSearch, Self::McpServers, Self::LspServers];
+    pub const ALL: [Self; 3] = [Self::WebSearch, Self::McpServers, Self::LspServers];
 
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::WebSearch => "web-search",
             Self::McpServers => "mcp-servers",
@@ -32,11 +38,11 @@ impl ConfigKind {
         }
     }
 
-    fn parse(text: &str) -> Option<Self> {
+    pub fn parse(text: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|kind| kind.label() == text)
     }
 
-    fn file_name(self) -> &'static str {
+    pub fn file_name(self) -> &'static str {
         match self {
             Self::WebSearch => "web-search.json",
             Self::McpServers => "mcp-servers.json",
@@ -66,7 +72,7 @@ impl ConfigKind {
 }
 
 #[derive(Debug)]
-struct MissingConfig(ConfigKind);
+pub struct MissingConfig(ConfigKind);
 
 impl std::fmt::Display for MissingConfig {
     fn fmt(&self, output: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -89,7 +95,7 @@ fn config_read_error(kind: ConfigKind, error: Error) -> anyhow::Error {
 }
 
 /// Hash the same bytes that are returned for review, with one bounded read.
-fn read_config(root: &Path, kind: ConfigKind) -> Result<(Vec<u8>, String)> {
+pub fn read_config(root: &Path, kind: ConfigKind) -> Result<(Vec<u8>, String)> {
     let path = kind.path(root);
     let io = |error| config_read_error(kind, error);
     if !fs::metadata(&path).map_err(io)?.is_file() {
@@ -121,7 +127,7 @@ fn read_config(root: &Path, kind: ConfigKind) -> Result<(Vec<u8>, String)> {
     Ok((bytes, hash))
 }
 
-fn not_trusted(kind: ConfigKind, why: &str) -> anyhow::Error {
+pub fn not_trusted(kind: ConfigKind, why: &str) -> anyhow::Error {
     anyhow!(
         "{} is not trusted ({why}); a person must review it and run `yana-rt trust allow {}` in a terminal",
         kind.file_name(),

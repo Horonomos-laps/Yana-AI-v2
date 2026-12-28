@@ -1,11 +1,12 @@
-use super::{lease::LeaseStore, not_trusted, read_config, ConfigKind};
+use super::{not_trusted, read_config, ConfigKind};
+use crate::capability::lease::LeaseStore;
+use crate::flock_v1;
 use anyhow::{anyhow, bail, Context, Result};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use yana_guard::flock_v1;
 
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 struct Record {
@@ -13,7 +14,8 @@ struct Record {
     entries: BTreeMap<String, String>,
 }
 
-pub(super) fn store_dir() -> Result<PathBuf> {
+/// Where confirmations are kept: `$YANA_TRUST_DIR`, else `$HOME/.yana-ai/trust/<profile>`.
+pub fn store_dir() -> Result<PathBuf> {
     if let Some(dir) = std::env::var_os("YANA_TRUST_DIR").filter(|v| !v.is_empty()) {
         return Ok(PathBuf::from(dir));
     }
@@ -71,7 +73,9 @@ fn check_store_outside(store: &Path, root: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn trusted_bytes(store: &Path, root: &Path, kind: ConfigKind) -> Result<Vec<u8>> {
+/// The file's bytes, if a person confirmed exactly this content in this project. One read: what was
+/// checked is what the caller gets to parse.
+pub fn trusted_bytes(store: &Path, root: &Path, kind: ConfigKind) -> Result<Vec<u8>> {
     let (bytes, now) = read_config(root, kind)?;
     check_store_outside(store, root)?;
     match read_record(store, root).entries.get(kind.file_name()) {
@@ -84,7 +88,10 @@ pub(super) fn trusted_bytes(store: &Path, root: &Path, kind: ConfigKind) -> Resu
     }
 }
 
-pub(super) fn allow_hash(store: &Path, root: &Path, kind: ConfigKind, shown: &str) -> Result<bool> {
+/// Records a confirmation of the content whose hash is `shown`, and fails if the file differs by now.
+/// Leases for the capability are revoked first and any failure stops the confirmation. Returns
+/// whether the content differs from the one recorded before.
+pub fn allow_hash(store: &Path, root: &Path, kind: ConfigKind, shown: &str) -> Result<bool> {
     if read_config(root, kind)?.1 != shown {
         bail!(
             "{} changed after it was shown; nothing was recorded",
@@ -103,7 +110,8 @@ pub(super) fn allow_hash(store: &Path, root: &Path, kind: ConfigKind, shown: &st
     Ok(changed)
 }
 
-pub(super) fn revoke(store: &Path, root: &Path, kind: ConfigKind) -> Result<()> {
+/// Forgets the confirmation, and revokes the leases that depended on it.
+pub fn revoke(store: &Path, root: &Path, kind: ConfigKind) -> Result<()> {
     check_store_outside(store, root)?;
     revoke_leases(root, kind)?;
     let mut record = read_record(store, root);

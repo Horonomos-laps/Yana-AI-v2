@@ -1,12 +1,12 @@
-#[path = "program/path.rs"]
-mod path;
 #[path = "program/runner.rs"]
 mod runner;
 
 use std::{env, path::PathBuf, process::Command};
 
-use path::{repository_bounds, resolve_program_in, safe_path_dirs};
 pub(crate) use runner::run;
+use yana_guard::capability::program_path::{
+    canonical_home, repository_bounds, resolve_program_in, safe_path_dirs,
+};
 
 pub(crate) enum Program {
     NvidiaSmi,
@@ -31,7 +31,7 @@ impl Program {
         #[cfg(not(target_os = "linux"))]
         let fallback_name = None;
 
-        let home = env::var_os("HOME").and_then(|home| PathBuf::from(home).canonicalize().ok());
+        let home = canonical_home();
         let repository = env::current_dir()
             .ok()
             .and_then(|cwd| repository_bounds(&cwd, home.as_deref()));

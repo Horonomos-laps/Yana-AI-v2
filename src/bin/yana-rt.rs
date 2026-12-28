@@ -2,6 +2,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::{error::ErrorKind, Parser, Subcommand};
+use yana_guard::capability::command::AGENT_CHILD_ENV;
 
 #[path = "yana-rt/credential.rs"]
 mod credential;
@@ -9,6 +10,8 @@ mod credential;
 mod host;
 #[path = "yana-rt/key_store.rs"]
 mod key_store;
+#[path = "yana-rt/lease.rs"]
+mod lease;
 #[path = "yana-rt/presence.rs"]
 mod presence;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -16,10 +19,9 @@ mod presence;
 mod program;
 #[path = "yana-rt/removal_record.rs"]
 mod removal_record;
-#[path = "yana-rt/trust/mod.rs"]
+#[path = "yana-rt/trust.rs"]
 mod trust;
 
-const AGENT_CHILD_ENV: &str = "YANA_AGENT_CHILD";
 const STATUS_TIMEOUT: Duration = Duration::from_millis(3800);
 
 fn inside_agent_command() -> bool {
@@ -50,7 +52,7 @@ enum Action {
     /// List or revoke capability leases.
     Lease {
         #[command(subcommand)]
-        action: trust::lease::LeaseAction,
+        action: lease::LeaseAction,
     },
 }
 

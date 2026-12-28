@@ -1,6 +1,6 @@
 use super::*;
+use crate::flock_v1;
 use serde_json::{json, Value};
-use yana_guard::flock_v1;
 
 fn lease_path(fx: &Fixture) -> PathBuf {
     fx.root.join(".yana-ai/leases.json")

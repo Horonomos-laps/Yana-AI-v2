@@ -1,82 +1,102 @@
-mod cli;
-mod revoke;
+//! The JSON files leases are kept in: `.yana-ai/leases.json` in the project, and two stores of the
+//! person's own, outside it.
 
-pub(crate) use cli::LeaseAction;
-
-use super::record;
+use super::Lease;
+use crate::capability::config_trust;
+use crate::flock_v1;
 use anyhow::{bail, Context, Result};
-use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use yana_guard::flock_v1;
 
-const LOCK_KEY: &str = "key:lease-store";
+pub(super) const LOCK_KEY: &str = "key:lease-store";
 
-#[derive(Debug, Serialize, Deserialize)]
-pub(super) struct Lease {
-    pub(super) id: String,
-    subject: String,
-    pub(super) capability: String,
-    repo_root: PathBuf,
-    allow: Vec<String>,
-    deny: Vec<String>,
-    issued_by: String,
-    issued_at: DateTime<Utc>,
-    expires_at: DateTime<Utc>,
-    invocation_budget: Option<u32>,
-    remaining: Option<u32>,
-    pub(super) revoked: bool,
-    #[serde(default)]
-    parent_lease_id: Option<String>,
-}
-
-pub(super) struct LeaseStore<'a> {
-    root: &'a Path,
+pub struct LeaseStore {
+    root: PathBuf,
     file: PathBuf,
 }
 
-impl<'a> LeaseStore<'a> {
-    pub(super) fn for_root(root: &'a Path) -> Self {
+impl LeaseStore {
+    pub fn for_root(root: &Path) -> Self {
         Self {
-            root,
+            root: root.to_path_buf(),
             file: root.join(".yana-ai").join("leases.json"),
         }
     }
 
-    fn for_human_grants(root: &'a Path) -> Result<Self> {
+    /// The store for answers a person gave ("for this session", "always"). Outside the project on
+    /// purpose: any command a person approves can rewrite `leases.json`, and a forged grant there
+    /// would cover every later turn of the person.
+    pub fn for_human_grants(root: &Path) -> Result<Self> {
         Self::for_user_store(root, "human-grants")
     }
 
-    fn for_app_grants(root: &'a Path) -> Result<Self> {
+    /// The store for what a person grants their own app. Outside the project for the same reason.
+    pub fn for_app_grants(root: &Path) -> Result<Self> {
         Self::for_user_store(root, "app-grants")
     }
 
-    fn for_user_store(root: &'a Path, subdirectory: &str) -> Result<Self> {
+    fn for_user_store(root: &Path, subdirectory: &str) -> Result<Self> {
+        let trust = config_trust::store_dir()
+            .with_context(|| format!("cannot locate {subdirectory} store"))?;
+        Self::in_user_store(&trust, root, subdirectory)
+    }
+
+    pub(super) fn in_user_store(trust: &Path, root: &Path, subdirectory: &str) -> Result<Self> {
         Ok(Self {
-            root,
-            file: user_store_file(root, subdirectory)?,
+            root: root.to_path_buf(),
+            file: user_store_file(trust, root, subdirectory)?,
         })
     }
 
-    pub(super) fn list(&self) -> Result<Vec<Lease>> {
+    pub(super) fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub(super) fn file(&self) -> &Path {
+        &self.file
+    }
+
+    /// Read-only, so no lock: the file is always replaced whole.
+    pub fn list(&self) -> Result<Vec<Lease>> {
         read_leases(&self.file)
     }
 
-    pub(super) fn revoke(&self, id: &str) -> Result<()> {
-        flock_v1::with_lock(LOCK_KEY, self.root, lease_lock_timeout(10), || {
+    /// Revokes every lease with this id in this store.
+    pub fn revoke(&self, id: &str) -> Result<()> {
+        self.with_locked(|| {
             if !self.revoke_loaded(self.list()?, id)? {
                 bail!("no lease with id '{id}'");
             }
             Ok(())
         })
-        .context("could not acquire lease store lock")?
     }
 
-    fn revoke_loaded(&self, mut leases: Vec<Lease>, id: &str) -> Result<bool> {
+    /// One locked read, decide, write cycle. `action` returns its result and whether it changed
+    /// the leases; an error writes nothing.
+    pub(super) fn update<T>(
+        &self,
+        action: impl FnOnce(&mut Vec<Lease>) -> Result<(T, bool)>,
+    ) -> Result<T> {
+        self.with_locked(|| {
+            let mut leases = self.list()?;
+            let (result, changed) = action(&mut leases)?;
+            if changed {
+                self.replace(&leases)?;
+            }
+            Ok(result)
+        })
+    }
+
+    fn with_locked<T>(&self, action: impl FnOnce() -> Result<T>) -> Result<T> {
+        flock_v1::with_lock(LOCK_KEY, &self.root, lease_lock_timeout(10), action)
+            .context("could not acquire lease store lock")?
+    }
+
+    /// The caller holds the lock.
+    pub(super) fn revoke_loaded(&self, mut leases: Vec<Lease>, id: &str) -> Result<bool> {
         let mut found = false;
         let mut changed = false;
         for lease in leases.iter_mut().filter(|lease| lease.id == id) {
@@ -85,26 +105,38 @@ impl<'a> LeaseStore<'a> {
             lease.revoked = true;
         }
         if changed {
-            // Respect a read-only store even when its parent permits atomic replacement.
-            lease_file_options()
-                .write(true)
-                .open(&self.file)
-                .with_context(|| {
+            self.replace(&leases)?;
+        }
+        Ok(found)
+    }
+
+    fn replace(&self, leases: &[Lease]) -> Result<()> {
+        // Respect a read-only store even when its parent permits atomic replacement.
+        match lease_file_options().write(true).open(&self.file) {
+            Ok(_) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                let parent = self.file.parent().context("lease store has no parent")?;
+                fs::create_dir_all(parent).with_context(|| {
+                    format!("cannot create lease store directory {}", parent.display())
+                })?;
+            }
+            Err(error) => {
+                return Err(error).with_context(|| {
                     format!(
                         "cannot open lease store {} for writing",
                         self.file.display()
                     )
-                })?;
-            write_leases(&self.file, &leases)?;
+                });
+            }
         }
-        Ok(found)
+        write_leases(&self.file, leases)
     }
 }
 
-fn user_store_file(root: &Path, subdirectory: &str) -> Result<PathBuf> {
-    let dir = root
-        .join(record::store_dir().with_context(|| format!("cannot locate {subdirectory} store"))?)
-        .join(subdirectory);
+/// The file for this project in one of the person's own stores, refusing any place inside the
+/// project: a file there could be rewritten by a command the person approved.
+fn user_store_file(trust: &Path, root: &Path, subdirectory: &str) -> Result<PathBuf> {
+    let dir = root.join(trust).join(subdirectory);
     let repo = root
         .canonicalize()
         .with_context(|| format!("cannot resolve repository {}", root.display()))?;
@@ -141,7 +173,7 @@ fn user_store_file(root: &Path, subdirectory: &str) -> Result<PathBuf> {
     Ok(file)
 }
 
-fn lease_lock_timeout(default_seconds: u64) -> Duration {
+pub(super) fn lease_lock_timeout(default_seconds: u64) -> Duration {
     let seconds = std::env::var("YANA_LEASE_LOCK_TIMEOUT_SECS")
         .ok()
         .and_then(|value| value.parse().ok())
@@ -192,11 +224,14 @@ fn write_leases(path: &Path, leases: &[Lease]) -> Result<()> {
     let bytes = serde_json::to_vec_pretty(leases)
         .with_context(|| format!("cannot serialize lease store {}", path.display()))?;
     let write_error = || format!("cannot write temporary lease store {}", temporary.display());
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temporary)
-        .with_context(write_error)?;
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&temporary).with_context(write_error)?;
     let written = file.write_all(&bytes);
     drop(file);
     let result = written.with_context(write_error).and_then(|()| {
