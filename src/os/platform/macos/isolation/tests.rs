@@ -20,6 +20,17 @@ fn deny_network_adds_the_verified_network_deny_rule() {
 }
 
 #[test]
+fn system_restrictions_leave_sysctl_available_to_ordinary_tools() {
+    let plan = IsolationPlan {
+        deny_system_reach: true,
+        ..IsolationPlan::default()
+    };
+    let rules = build_profile(&plan).unwrap().rules;
+    assert!(!rules.contains("sysctl-write"));
+    assert!(rules.contains("(deny nvram-set nvram-delete iokit-set-properties)"));
+}
+
+#[test]
 fn write_allowed_paths_deny_first_then_narrow_allow() {
     let plan = IsolationPlan {
         write_allowed_paths: vec!["/tmp/allowed".into()],

@@ -14,12 +14,23 @@ fn rejects_output_over_one_mib() {
 
 #[test]
 fn returns_on_time_if_a_grandchild_holds_stdout() {
-    assert_times_out("(/bin/sh -c 'printf ready; kill -STOP $$') &");
+    assert_times_out("(/bin/sh -c 'printf ready; kill -STOP $$') & wait");
 }
 
 #[test]
 fn returns_on_time_if_the_child_sleeps() {
     assert_times_out("printf ready; kill -STOP $$");
+}
+
+#[test]
+fn returns_the_leaders_exit_code_when_a_child_keeps_the_pipe_open() {
+    let mut command = Command::new("/bin/sh");
+    command
+        .env_clear()
+        .args(["-c", "(/bin/sleep 5) & printf ready; exit 23"]);
+    let (status, output) = run(command, Instant::now() + Duration::from_secs(1), true).unwrap();
+    assert_eq!(status.code(), Some(23));
+    assert_eq!(output, b"ready");
 }
 
 fn run_cat(bytes: &[u8]) -> Option<Vec<u8>> {
@@ -41,9 +52,12 @@ fn assert_times_out(script: &str) {
     let saw_output = Cell::new(false);
     let result = capture::capture_with(
         command,
-        deadline,
-        MAX_STDOUT,
-        0,
+        Limits {
+            deadline,
+            stdout: MAX_STDOUT,
+            stderr: 0,
+            cancelled: &|| false,
+        },
         || now.get(),
         |events, _| {
             // Drive the clock after the process announces that the pipe is open.
@@ -62,5 +76,7 @@ fn assert_times_out(script: &str) {
         },
     );
     assert!(saw_output.get());
-    assert!(matches!(result, Err(CaptureError::TimedOut)));
+    let result = result.unwrap();
+    assert_eq!(result.interruption, Some(StopReason::TimedOut));
+    assert_eq!(result.stdout, b"ready");
 }

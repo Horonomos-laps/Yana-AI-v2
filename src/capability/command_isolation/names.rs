@@ -1,5 +1,6 @@
 //! One set of protected spellings for the filesystem scan and the macOS profile.
 
+use crate::guard::same_name::folded;
 use std::ffi::OsStr;
 use std::path::{Component, Path};
 
@@ -28,39 +29,27 @@ pub(super) const GIT_SETTINGS: &[&str] = &[
     "worktrees",
 ];
 
-const LIGATURES: &[(&str, char)] = &[
-    ("ffi", 'ﬃ'),
-    ("ffl", 'ﬄ'),
-    ("ff", 'ﬀ'),
-    ("fi", 'ﬁ'),
-    ("fl", 'ﬂ'),
-    ("st", 'ﬅ'),
-    ("st", 'ﬆ'),
-];
-
-fn fold(text: &str) -> String {
-    let mut folded = String::new();
-    for ch in text.chars() {
-        match ch {
-            'ſ' => folded.push('s'),
-            'K' => folded.push('k'),
-            ch => match LIGATURES.iter().find(|(_, ligature)| *ligature == ch) {
-                Some((ascii, _)) => folded.push_str(ascii),
-                None => folded.push(ch.to_ascii_lowercase()),
-            },
-        }
-    }
-    folded
-}
+// The non-ASCII spellings APFS equates with ASCII, measured in guard::same_name.
+const APFS_ALIASES: [char; 11] = ['ſ', 'K', 'ß', 'ẞ', 'ﬀ', 'ﬁ', 'ﬂ', 'ﬃ', 'ﬄ', 'ﬅ', 'ﬆ'];
 
 pub(super) fn matches(name: &OsStr, expected: &str) -> bool {
-    name.to_str().is_some_and(|name| fold(name) == expected)
+    name.to_str().is_some_and(|name| folded(name) == expected)
 }
 
 pub(super) fn is_protected(name: &OsStr) -> bool {
     name.to_str().is_some_and(|name| {
-        let name = fold(name);
+        let name = folded(name);
         PROTECTED.contains(&name.as_str()) || name.starts_with(".signing-key.")
+    })
+}
+
+pub(super) fn is_git_setting(name: &OsStr) -> bool {
+    name.to_str().is_some_and(|name| {
+        let name = folded(name);
+        GIT_SETTINGS.iter().any(|setting| {
+            name.strip_prefix(setting)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+        })
     })
 }
 
@@ -96,19 +85,14 @@ fn pattern_for(name: &str) -> String {
     let mut pattern = if first == '.' {
         "[.]".to_string()
     } else if first.is_ascii_lowercase() {
-        let ascii = format!("[{first}{}]", first.to_ascii_uppercase());
-        match first {
-            's' => format!("({ascii}|ſ)"),
-            'k' => format!("({ascii}|K)"),
-            _ => ascii,
-        }
+        format!("[{first}{}]", first.to_ascii_uppercase())
     } else {
         first.to_string()
     };
     pattern.push_str(&pattern_for(rest));
-    for (ascii, ligature) in LIGATURES {
-        if let Some(tail) = name.strip_prefix(ascii) {
-            pattern = format!("({pattern}|{ligature}{})", pattern_for(tail));
+    for alias in APFS_ALIASES {
+        if let Some(tail) = name.strip_prefix(&folded(alias.encode_utf8(&mut [0; 4]))) {
+            pattern = format!("({pattern}|{alias}{})", pattern_for(tail));
         }
     }
     pattern
@@ -184,6 +168,43 @@ mod tests {
             "/p/src/hooks.rs",
         ] {
             assert!(!pattern.is_match(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn protected_patterns_cover_every_applicable_guard_alias() {
+        let names = PROTECTED.iter().chain(GIT_SETTINGS).copied().chain([
+            ".git",
+            "objects",
+            "info",
+            "core",
+            "hooks",
+            "rules",
+            "gates",
+            ".signing-key.",
+        ]);
+        for name in names {
+            let pattern = regex::Regex::new(&format!("^({})$", pattern_for(name))).unwrap();
+            for (alias, plain) in [
+                ('ſ', "s"),
+                ('K', "k"),
+                ('ß', "ss"),
+                ('ẞ', "ss"),
+                ('ﬀ', "ff"),
+                ('ﬁ', "fi"),
+                ('ﬂ', "fl"),
+                ('ﬃ', "ffi"),
+                ('ﬄ', "ffl"),
+                ('ﬅ', "st"),
+                ('ﬆ', "st"),
+            ] {
+                for (offset, _) in name.match_indices(plain) {
+                    let mut spelling = name.to_string();
+                    spelling.replace_range(offset..offset + plain.len(), &alias.to_string());
+                    assert!(matches(OsStr::new(&spelling), name), "{spelling}");
+                    assert!(pattern.is_match(&spelling), "{spelling}");
+                }
+            }
         }
     }
 }

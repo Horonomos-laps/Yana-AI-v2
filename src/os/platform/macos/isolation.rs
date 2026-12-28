@@ -8,6 +8,9 @@ use super::super::contract::IsolationPlan;
 #[cfg(target_os = "macos")]
 use super::super::{capabilities::Support, contract::IsolationBackend, runner};
 
+#[cfg(target_os = "macos")]
+pub(crate) mod exec_size;
+
 const SANDBOX_EXEC_PATH: &str = "/usr/bin/sandbox-exec";
 
 #[cfg(target_os = "macos")]
@@ -70,6 +73,8 @@ fn wrapped_argv(plan: &IsolationPlan, argv: &[String]) -> Result<Vec<String>> {
     wrapped.extend(profile.parameters);
     wrapped.push("--".into());
     wrapped.extend_from_slice(argv);
+    #[cfg(target_os = "macos")]
+    exec_size::check(wrapped.iter().map(|arg| arg.len()), std::iter::empty())?;
     Ok(wrapped)
 }
 
@@ -154,7 +159,9 @@ const SYSTEM_REACH_RULES: &[&str] = &[
     "(deny mach-lookup mach-register mach-cross-domain-lookup mach-per-user-lookup)",
     "(deny ipc-posix*)",
     "(deny darwin-notification-post distributed-notification-post)",
-    "(deny sysctl-write nvram-set nvram-delete iokit-set-properties)",
+    // Denying sysctl-write breaks compiler and runtime startup. macOS already
+    // prevents ordinary accounts from changing privileged kernel settings.
+    "(deny nvram-set nvram-delete iokit-set-properties)",
     "(deny signal)",
     "(allow signal (target same-sandbox))",
     "(deny process-info*)",

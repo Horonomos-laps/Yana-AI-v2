@@ -5,6 +5,8 @@ use super::*;
 use std::fs;
 use std::os::unix::fs::symlink;
 
+mod tools;
+
 #[test]
 fn nothing_protected_can_be_built_or_edited_in_the_temporary_directory() {
     let fx = fixture();

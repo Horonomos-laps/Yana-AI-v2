@@ -190,13 +190,32 @@ fn protected_links_are_followed_in_generated_dirs_and_across_multiple_hops() {
 
 #[cfg(unix)]
 #[test]
-fn existing_hard_links_make_the_project_unfit_for_path_based_isolation() {
+fn existing_external_hard_links_are_denied_without_refusing_the_project() {
     let fx = fixture();
     let file = fx.home.join("outside");
     fs::write(&file, "stand-in").unwrap();
-    fs::hard_link(&file, fx.root.join("alias")).unwrap();
-    let error = plan::plan_for(&fx.root, &fx.home, &fx.temporary, &[]).unwrap_err();
-    assert!(error.to_string().contains("hard link"));
+    let nested = fx.root.join("nested");
+    fs::create_dir(&nested).unwrap();
+    let alias = nested.join("alias");
+    fs::hard_link(&file, &alias).unwrap();
+    let plan = plan::plan_for(&fx.root, &fx.home, &fx.temporary, &[]).unwrap();
+    assert!(plan.write_allowed_paths.contains(&fx.root));
+    assert!(plan.write_denied_paths.contains(&alias));
+    assert!(plan.write_denied_entries.contains(&nested));
+    assert!(plan.deny_hard_links);
+}
+
+#[cfg(unix)]
+#[test]
+fn all_names_of_an_ordinary_inode_can_be_writable() {
+    let fx = fixture();
+    let file = fx.root.join("original");
+    let alias = fx.root.join("alias");
+    fs::write(&file, "stand-in").unwrap();
+    fs::hard_link(&file, &alias).unwrap();
+    let plan = plan::plan_for(&fx.root, &fx.home, &fx.temporary, &[]).unwrap();
+    assert!(!plan.write_denied_paths.contains(&file));
+    assert!(!plan.write_denied_paths.contains(&alias));
 }
 
 #[cfg(unix)]

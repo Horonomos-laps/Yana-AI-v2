@@ -1,5 +1,6 @@
 //! Existing objects and names that protected entries resolve through.
 
+use super::hard_links::{shared_inode, Aliases, Inode};
 use super::names::{self, GIT_SETTINGS};
 use crate::capability::bounded_read::{open_regular, read_text};
 use anyhow::{bail, Context, Result};
@@ -54,9 +55,10 @@ fn destination(path: &Path, hops: &mut Vec<PathBuf>) -> Result<PathBuf> {
     bail!("too many links while resolving {}", path.display())
 }
 
-/// Names, targets and every target of a link inside them. Any incomplete scan is a refusal.
-pub(super) fn with_targets(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
+/// Names, link targets and any shared inodes in the protected tree.
+pub(super) fn with_targets(paths: Vec<PathBuf>) -> Result<(Vec<PathBuf>, HashSet<Inode>)> {
     let mut targets = HashSet::new();
+    let mut inodes = HashSet::new();
     let mut visited = HashSet::new();
     let mut pending: Vec<_> = paths.into_iter().map(|path| (path, true)).collect();
     let mut budget = MAX_ENTRIES;
@@ -71,23 +73,37 @@ pub(super) fn with_targets(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
             targets.extend(hops);
             targets.insert(target.clone());
         }
-        if visited.insert(target.clone())
-            && metadata(&target)?.is_some_and(|metadata| metadata.is_dir())
-        {
-            for entry in
-                fs::read_dir(&target).with_context(|| format!("search {}", target.display()))?
-            {
-                let entry = entry?;
-                if entry.file_type()?.is_symlink() || entry.file_type()?.is_dir() {
-                    pending.push((entry.path(), false));
-                }
-                spend(&mut budget)?;
-            }
+        if visited.insert(target.clone()) {
+            scan_protected_target(&target, &mut pending, &mut inodes, &mut budget)?;
         }
     }
     let mut targets: Vec<_> = targets.into_iter().collect();
     targets.sort();
-    Ok(targets)
+    Ok((targets, inodes))
+}
+
+fn scan_protected_target(
+    target: &Path,
+    pending: &mut Vec<(PathBuf, bool)>,
+    inodes: &mut HashSet<Inode>,
+    budget: &mut usize,
+) -> Result<()> {
+    let Some(meta) = metadata(target)? else {
+        return Ok(());
+    };
+    inodes.extend(shared_inode(&meta));
+    if meta.is_dir() {
+        for entry in fs::read_dir(target).with_context(|| format!("search {}", target.display()))? {
+            let entry = entry?;
+            let meta = entry.metadata()?;
+            if meta.is_symlink() || meta.is_dir() {
+                pending.push((entry.path(), false));
+            }
+            inodes.extend(shared_inode(&meta));
+            spend(budget)?;
+        }
+    }
+    Ok(())
 }
 
 fn spend(budget: &mut usize) -> Result<()> {
@@ -104,6 +120,8 @@ pub(super) struct Protected {
     pub paths: Vec<PathBuf>,
     pub entries: Vec<PathBuf>,
     pub git_directories: Vec<PathBuf>,
+    pub aliases: Aliases,
+    pub inodes: HashSet<Inode>,
 }
 
 pub(super) fn protected_entries(root: &Path, mut budget: usize) -> Result<Protected> {
@@ -120,7 +138,7 @@ pub(super) fn protected_entries(root: &Path, mut budget: usize) -> Result<Protec
             let metadata = entry
                 .metadata()
                 .with_context(|| format!("inspect {}", path.display()))?;
-            check_writable_object(&root_metadata, &metadata, &path)?;
+            found.aliases.inspect(&root_metadata, &metadata, &path)?;
             let name = entry.file_name();
             if names::is_protected(&name) || names::is_core_wiring(&folder, &name) {
                 found.paths.push(path.clone());
@@ -133,23 +151,6 @@ pub(super) fn protected_entries(root: &Path, mut budget: usize) -> Result<Protec
         }
     }
     Ok(found)
-}
-
-#[cfg(unix)]
-fn check_writable_object(root: &Metadata, entry: &Metadata, path: &Path) -> Result<()> {
-    use std::os::unix::fs::MetadataExt;
-    if (entry.is_file() && entry.nlink() > 1) || entry.dev() != root.dev() {
-        bail!(
-            "project contains a hard link or filesystem mount: {}",
-            path.display()
-        );
-    }
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn check_writable_object(_: &Metadata, _: &Metadata, _: &Path) -> Result<()> {
-    bail!("cannot verify writable inode aliases on this platform")
 }
 
 fn git_paths(entry: &Path, metadata: &Metadata, found: &mut Protected) -> Result<()> {
@@ -187,11 +188,16 @@ fn git_paths(entry: &Path, metadata: &Metadata, found: &mut Protected) -> Result
     }
     for entry in fs::read_dir(&directory)? {
         let entry = entry?;
-        if GIT_SETTINGS
-            .iter()
-            .any(|name| names::matches(&entry.file_name(), name))
-        {
+        if names::is_git_setting(&entry.file_name()) {
             found.paths.push(entry.path());
+        }
+        if names::matches(&entry.file_name(), "objects") && entry.path().is_dir() {
+            for object_entry in fs::read_dir(entry.path())? {
+                let object_entry = object_entry?;
+                if names::matches(&object_entry.file_name(), "info") {
+                    found.paths.push(object_entry.path());
+                }
+            }
         }
     }
     found.paths.push(directory.join("objects/info"));
@@ -244,7 +250,7 @@ fn pointer(file: &Path, prefix: &str) -> Result<PathBuf> {
 
 pub(super) fn read_only_paths(root: &Path) -> Result<Protected> {
     let mut protected = protected_entries(root, MAX_ENTRIES)?;
-    protected.paths = with_targets(protected.paths)?;
+    (protected.paths, protected.inodes) = with_targets(protected.paths)?;
     Ok(protected)
 }
 

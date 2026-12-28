@@ -1,6 +1,7 @@
 use super::*;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
 
 const PATH: &str = "/usr/bin:/bin";
 
@@ -178,4 +179,54 @@ fn an_empty_filtered_path_cannot_mean_the_working_directory() {
         let path = std::env::join_paths([Path::new("."), root]).unwrap();
         assert!(outside_the_folder("/bin/sh", root, &policy.home, &path).is_err());
     });
+}
+
+#[test]
+fn unconfined_preparation_inherits_the_environment() {
+    with_project(|root, policy| {
+        let prepared = policy.prepare(root, vec!["/usr/bin/env".into()]).unwrap();
+        let command = prepared.command(root).unwrap();
+        assert!(command.get_envs().all(|(name, _)| name != "HOME"));
+    });
+}
+
+fn shell(script: &str) -> [String; 3] {
+    ["/bin/sh".into(), "-c".into(), script.into()]
+}
+
+fn stopped(timeout: Duration, cancelled: &dyn Fn() -> bool) -> CommandOutcome {
+    let mut outcome = None;
+    with_project(|root, policy| {
+        let options = RunOptions {
+            timeout,
+            cancelled,
+            inherited: [],
+        };
+        let argv = shell("printf partial; /bin/sleep 30");
+        let started = Instant::now();
+        outcome =
+            Some(run_with(root, &argv, policy, OsStr::new("/usr/bin:/bin"), options).unwrap());
+        assert!(started.elapsed() < Duration::from_secs(10));
+    });
+    outcome.unwrap()
+}
+
+#[test]
+fn an_interrupted_command_returns_what_it_printed_and_says_why_it_ended() {
+    let late = stopped(Duration::from_secs(1), &|| false);
+    assert_eq!((late.timed_out, late.cancelled), (true, false));
+    assert_eq!(late.stdout, "partial");
+    let started = Instant::now();
+    let cancel = || started.elapsed() > Duration::from_millis(500);
+    let cancelled = stopped(Duration::from_secs(20), &cancel);
+    assert_eq!((cancelled.timed_out, cancelled.cancelled), (false, true));
+    assert_eq!(cancelled.stdout, "partial");
+}
+
+#[test]
+fn the_time_limit_has_an_upper_bound() {
+    let argv = shell("true");
+    let over = CommandOutcome::MAX_TIMEOUT + Duration::from_secs(1);
+    let result = CommandOutcome::execute_with(Path::new("/"), &argv, over, || false);
+    assert!(matches!(result, Err(CapabilityError::InvalidInput { .. })));
 }

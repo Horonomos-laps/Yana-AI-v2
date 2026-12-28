@@ -15,6 +15,7 @@ use std::process::Command;
 #[cfg(all(test, target_os = "macos"))]
 mod attack_tests;
 mod git_wiring;
+mod hard_links;
 mod links;
 mod names;
 mod plan;
@@ -180,7 +181,8 @@ impl Policy {
             &self.additional_private,
             project_writes,
         )?;
-        let argv = wrap(backend, &plan, &argv)?;
+        let argv = wrap(backend, &plan, &argv)
+            .with_context(|| format!("prepare sandbox profile for {}", folder.display()))?;
         Ok(Prepared {
             argv,
             scratch: Some(scratch),
@@ -246,9 +248,9 @@ impl Scratch {
 #[cfg(unix)]
 impl Drop for Scratch {
     fn drop(&mut self) {
-        if let Err(error) = std::fs::remove_dir_all(&self.0) {
-            eprintln!("[isolation] could not remove {}: {error}", self.0.display());
-        }
+        // If a child made this directory unremovable, leave the yana-isolated-* entry
+        // in the temporary directory for later cleanup by the account owner.
+        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
@@ -262,17 +264,26 @@ pub(super) struct Prepared {
 #[cfg(unix)]
 impl Prepared {
     /// Keep this preparation alive through execution so its temporary directory stays available.
-    pub(super) fn command(&self, root: &Path, home: &Path) -> Result<Command, CapabilityError> {
+    pub(super) fn command(&self, root: &Path) -> Result<Command, CapabilityError> {
         let program = self.argv.first().ok_or(CapabilityError::EmptyCommand)?;
         let mut command = Command::new(program);
-        command
-            .args(&self.argv[1..])
-            .current_dir(root)
-            .env_clear()
-            .env("HOME", home);
-        if let Some(scratch) = &self.scratch {
-            command.env("TMPDIR", scratch.path());
-        }
+        command.args(&self.argv[1..]).current_dir(root).env_clear();
         Ok(command)
+    }
+
+    pub(super) fn scratch(&self) -> Option<&Path> {
+        self.scratch.as_ref().map(Scratch::path)
+    }
+
+    pub(super) fn check_size(&self, command: &Command, root: &Path) -> Result<(), CapabilityError> {
+        #[cfg(target_os = "macos")]
+        if self.scratch.is_some() {
+            platform::macos::isolation::exec_size::check_command(command)
+                .with_context(|| format!("prepare sandbox profile for {}", root.display()))
+                .map_err(refused)?;
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = (command, root);
+        Ok(())
     }
 }

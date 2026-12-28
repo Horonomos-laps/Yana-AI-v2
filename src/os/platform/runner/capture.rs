@@ -1,13 +1,18 @@
 use super::POLL_INTERVAL;
-use std::io::{self, Read};
-use std::os::fd::{AsRawFd, RawFd};
+use std::io;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
+mod pipes;
+use pipes::Pipes;
+
+const OUTPUT_GRACE: Duration = Duration::from_millis(100);
+
 pub(crate) struct Capture {
     pub status: ExitStatus,
+    pub interruption: Option<StopReason>,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
     pub stdout_truncated: bool,
@@ -18,7 +23,32 @@ pub(crate) struct Capture {
 pub(crate) enum CaptureError {
     Spawn(io::Error),
     Io(io::Error),
+    Stopped(StopReason),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StopReason {
     TimedOut,
+    Cancelled,
+}
+
+pub(crate) struct Limits<'a> {
+    pub deadline: Instant,
+    pub stdout: usize,
+    pub stderr: usize,
+    pub cancelled: &'a dyn Fn() -> bool,
+}
+
+impl Limits<'_> {
+    fn interruption(&self, now: Instant) -> Option<StopReason> {
+        if (self.cancelled)() {
+            Some(StopReason::Cancelled)
+        } else if now >= self.deadline {
+            Some(StopReason::TimedOut)
+        } else {
+            None
+        }
+    }
 }
 
 pub(crate) fn capture(
@@ -27,26 +57,36 @@ pub(crate) fn capture(
     stdout_limit: usize,
     stderr_limit: usize,
 ) -> Result<Capture, CaptureError> {
-    capture_with(
+    let output = capture_interruptible(
         command,
-        deadline,
-        stdout_limit,
-        stderr_limit,
-        Instant::now,
-        poll,
-    )
+        Limits {
+            deadline,
+            stdout: stdout_limit,
+            stderr: stderr_limit,
+            cancelled: &|| false,
+        },
+    )?;
+    match output.interruption {
+        Some(reason) => Err(CaptureError::Stopped(reason)),
+        None => Ok(output),
+    }
+}
+
+pub(crate) fn capture_interruptible(
+    command: Command,
+    limits: Limits<'_>,
+) -> Result<Capture, CaptureError> {
+    capture_with(command, limits, Instant::now, poll)
 }
 
 pub(super) fn capture_with(
     mut command: Command,
-    deadline: Instant,
-    stdout_limit: usize,
-    stderr_limit: usize,
+    limits: Limits<'_>,
     now: impl Fn() -> Instant,
     wait: impl Fn(&mut [libc::pollfd], Duration) -> io::Result<()>,
 ) -> Result<Capture, CaptureError> {
-    if now() >= deadline {
-        return Err(CaptureError::TimedOut);
+    if let Some(reason) = limits.interruption(now()) {
+        return Err(CaptureError::Stopped(reason));
     }
     if !Path::new(command.get_program()).is_absolute() {
         return Err(CaptureError::Spawn(io::Error::new(
@@ -66,15 +106,15 @@ pub(super) fn capture_with(
     }
     let mut child = command
         .stdin(Stdio::null())
-        .stdout(pipe_or_null(stdout_limit))
-        .stderr(pipe_or_null(stderr_limit))
+        .stdout(pipe_or_null(limits.stdout))
+        .stderr(pipe_or_null(limits.stderr))
         .spawn()
         .map_err(CaptureError::Spawn)?;
-    let result = collect(&mut child, deadline, stdout_limit, stderr_limit, now, wait);
-    if result.is_err() {
-        stop(&mut child).map_err(CaptureError::Io)?;
-    }
-    result
+    let result = collect(&mut child, &limits, now, wait);
+    let status = stop(&mut child).map_err(CaptureError::Io)?;
+    let (mut pipes, reason) = result.map_err(CaptureError::Io)?;
+    pipes.drain_available()?;
+    Ok(pipes.capture(status, reason))
 }
 
 fn pipe_or_null(limit: usize) -> Stdio {
@@ -87,40 +127,54 @@ fn pipe_or_null(limit: usize) -> Stdio {
 
 fn collect(
     child: &mut Child,
-    deadline: Instant,
-    stdout_limit: usize,
-    stderr_limit: usize,
+    limits: &Limits<'_>,
     now: impl Fn() -> Instant,
     wait: impl Fn(&mut [libc::pollfd], Duration) -> io::Result<()>,
-) -> Result<Capture, CaptureError> {
-    let mut stdout = Pipe::new(child.stdout.take(), stdout_limit).map_err(CaptureError::Io)?;
-    let mut stderr = Pipe::new(child.stderr.take(), stderr_limit).map_err(CaptureError::Io)?;
+) -> io::Result<(Pipes, Option<StopReason>)> {
+    let mut pipes = Pipes::new(child, limits)?;
+    let mut grace = None;
     loop {
-        let remaining = deadline
-            .checked_duration_since(now())
-            .filter(|duration| !duration.is_zero())
-            .ok_or(CaptureError::TimedOut)?;
-        // Keep the group leader's PID reserved while descendants can still hold the pipes.
-        if stdout.reader.is_none() && stderr.reader.is_none() {
-            if let Some(status) = child.try_wait().map_err(CaptureError::Io)? {
-                return Ok(Capture {
-                    status,
-                    stdout: stdout.bytes,
-                    stderr: stderr.bytes,
-                    stdout_truncated: stdout.truncated,
-                    stderr_truncated: stderr.truncated,
-                });
-            }
+        let time = now();
+        if grace.is_none() && leader_exited(child.id())? {
+            grace = Some(time + OUTPUT_GRACE);
         }
-        let mut events = [stdout.event(), stderr.event()];
-        wait(&mut events, remaining.min(POLL_INTERVAL)).map_err(CaptureError::Io)?;
-        stdout
-            .read_ready(events[0].revents)
-            .map_err(CaptureError::Io)?;
-        stderr
-            .read_ready(events[1].revents)
-            .map_err(CaptureError::Io)?;
+        if let Some(end) = grace {
+            if time >= end || pipes.closed() {
+                return Ok((pipes, None));
+            }
+        } else if let Some(reason) = limits.interruption(time) {
+            return Ok((pipes, Some(reason)));
+        }
+        let remaining = grace
+            .unwrap_or(limits.deadline)
+            .saturating_duration_since(time);
+        let mut events = pipes.events();
+        wait(&mut events, remaining.min(POLL_INTERVAL))?;
+        pipes.read_ready(events)?;
     }
+}
+
+fn leader_exited(pid: u32) -> io::Result<bool> {
+    // SAFETY: waitid fills siginfo when the child is waitable. WNOWAIT keeps
+    // the PID reserved so the group can be signalled safely before reaping.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let result = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            pid as libc::id_t,
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    };
+    if result == -1 {
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+    // macOS also reports a child that is only stopped, although WEXITED alone was asked for.
+    let ended = [libc::CLD_EXITED, libc::CLD_KILLED, libc::CLD_DUMPED];
+    Ok(result == 0 && info.si_signo != 0 && ended.contains(&info.si_code))
 }
 
 fn poll(events: &mut [libc::pollfd], duration: Duration) -> io::Result<()> {
@@ -136,78 +190,17 @@ fn poll(events: &mut [libc::pollfd], duration: Duration) -> io::Result<()> {
     Ok(())
 }
 
-fn stop(child: &mut Child) -> io::Result<()> {
+fn stop(child: &mut Child) -> io::Result<ExitStatus> {
     // SAFETY: the child established this process group before exec.
     let result = unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
     if result == -1 {
         let error = io::Error::last_os_error();
-        if error.raw_os_error() != Some(libc::ESRCH) {
+        // macOS answers EPERM, not ESRCH, when only the exited leader is left in the group.
+        let nobody_left = error.raw_os_error() == Some(libc::ESRCH)
+            || (error.raw_os_error() == Some(libc::EPERM) && leader_exited(child.id())?);
+        if !nobody_left {
             return Err(error);
         }
     }
-    child.wait().map(|_| ())
-}
-
-struct Pipe<R> {
-    reader: Option<R>,
-    bytes: Vec<u8>,
-    limit: usize,
-    truncated: bool,
-}
-
-impl<R: Read + AsRawFd> Pipe<R> {
-    fn new(reader: Option<R>, limit: usize) -> io::Result<Self> {
-        if let Some(reader) = &reader {
-            nonblocking(reader.as_raw_fd())?;
-        }
-        Ok(Self {
-            reader,
-            bytes: Vec::new(),
-            limit,
-            truncated: false,
-        })
-    }
-
-    fn event(&self) -> libc::pollfd {
-        libc::pollfd {
-            fd: self.reader.as_ref().map_or(-1, AsRawFd::as_raw_fd),
-            events: libc::POLLIN,
-            revents: 0,
-        }
-    }
-
-    fn read_ready(&mut self, events: libc::c_short) -> io::Result<()> {
-        if events == 0 {
-            return Ok(());
-        }
-        let Some(reader) = &mut self.reader else {
-            return Ok(());
-        };
-        let mut buffer = [0; 8192];
-        // Return to the deadline and the other stream after each read.
-        match reader.read(&mut buffer) {
-            Ok(0) => self.reader = None,
-            Ok(count) => {
-                let keep = count.min(self.limit - self.bytes.len());
-                self.bytes.extend_from_slice(&buffer[..keep]);
-                self.truncated |= keep < count;
-            }
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
-                ) => {}
-            Err(error) => return Err(error),
-        }
-        Ok(())
-    }
-}
-
-fn nonblocking(fd: RawFd) -> io::Result<()> {
-    // SAFETY: fd belongs to the child's open output pipe.
-    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-    if flags == -1 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } == -1 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
+    child.wait()
 }

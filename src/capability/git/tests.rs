@@ -10,6 +10,8 @@ use std::{
 
 const PATH: &str = "/usr/bin:/bin";
 
+mod locations;
+
 struct Repo {
     _base: tempfile::TempDir,
     root: PathBuf,
@@ -275,23 +277,6 @@ fn yanas_own_git_does_not_run_a_planted_program_outside() {
         fs::read_to_string(repo.root.join(".git/config")).unwrap(),
         config
     );
-}
-
-#[test]
-fn redirected_metadata_and_object_alternates_are_refused() {
-    let repo = Repo::init();
-    let alternate = repo.root.join(".git/objects/info/alternates");
-    fs::write(alternate, repo.home.as_os_str().as_encoded_bytes()).unwrap();
-    let error = repo.status().unwrap_err().to_string();
-    assert!(error.contains("unsupported Git metadata"), "{error}");
-
-    let redirected = Repo::new();
-    fs::write(
-        redirected.root.join(".git"),
-        format!("gitdir: {}\n", repo.root.join(".git").display()),
-    )
-    .unwrap();
-    assert!(redirected.status().is_err());
 }
 
 #[test]
