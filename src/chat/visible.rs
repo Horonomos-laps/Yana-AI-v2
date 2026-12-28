@@ -1,6 +1,6 @@
 //! Text for a person who has to decide on it: what cannot be seen is spelled out.
 
-use crate::capability::untrusted::is_invisible_format_char;
+use crate::capability::untrusted::{is_invisible_format_char, printable};
 
 /// `text` on one line. Control, invisible and direction-changing characters, and every white
 /// space other than a plain space, become `\u{..}`: nothing can hide, move or imitate a part.
@@ -19,6 +19,18 @@ pub fn visible(text: &str) -> String {
     out
 }
 
+/// Text of a model, for a terminal: it can neither move the cursor nor change the title, the
+/// clipboard or the direction of reading. Line breaks and tabs stay. The two unseen characters
+/// that emoji are joined with are left out, and any other becomes `?`. Each character is looked
+/// at alone, so a text may arrive in pieces.
+pub fn for_terminal(text: &str) -> String {
+    let parts: Vec<String> = text
+        .split('\t')
+        .map(|part| printable(&part.replace(['\u{200d}', '\u{fe0f}'], "")))
+        .collect();
+    parts.join("\t")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -30,6 +42,15 @@ mod tests {
         assert_eq!(visible("a\nb\r\tc"), "a\\nb\\r\\tc");
         // Looks like a space, and is not one.
         assert_eq!(visible("a\u{a0}b\u{3000}c"), "a\\u{a0}b\\u{3000}c");
+    }
+
+    #[test]
+    fn a_model_cannot_steer_the_terminal() {
+        let steering = "a\u{1b}]0;title\u{7}b\rc\u{9b}2Jd\u{202e}e\u{8}";
+        assert_eq!(for_terminal(steering), "a?]0;title?b?c?2Jd?e?");
+        let ordinary = "Tệp:\n\tlet a = 1; 🌿\n";
+        assert_eq!(for_terminal(ordinary), ordinary);
+        assert_eq!(for_terminal("❤\u{fe0f}"), "❤");
     }
 
     #[test]

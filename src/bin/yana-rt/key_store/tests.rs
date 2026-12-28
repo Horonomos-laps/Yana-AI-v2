@@ -263,3 +263,13 @@ fn record_errors_follow_the_store_change() {
     assert_eq!(remove_error.root_cause().to_string(), "HOME is not set");
     assert!(store.items.borrow().is_empty());
 }
+
+#[test]
+fn a_stored_key_is_found_for_its_provider_only() {
+    let store = Fake::with("OPENAI_API_KEY", " key-1\n");
+    let found = |provider| stored(provider, &store).unwrap();
+    assert_eq!(found("openai").unwrap().expose(), "key-1");
+    for provider in ["groq", "ollama", "9router", "custom"] {
+        assert!(found(provider).is_none(), "{provider}");
+    }
+}

@@ -6,6 +6,8 @@ use yana_guard::capability::command::AGENT_CHILD_ENV;
 
 #[path = "yana-rt/authority.rs"]
 mod authority;
+#[path = "yana-rt/chat.rs"]
+mod chat;
 #[path = "yana-rt/credential.rs"]
 mod credential;
 #[path = "yana-rt/halt.rs"]
@@ -48,6 +50,8 @@ enum Action {
         #[command(subcommand)]
         action: OsAction,
     },
+    /// Talk to a model about this project.
+    Chat(chat::ChatArgs),
     /// Review and confirm repository-supplied configuration.
     Trust {
         #[command(subcommand)]
@@ -124,6 +128,7 @@ fn parse_cli() -> Cli {
             eprintln!("       yana-rt os credential models <provider>");
             eprintln!("       yana-rt os credential remove <provider>");
             eprintln!("       yana-rt os host status [--json]");
+            eprintln!("       yana-rt chat [--provider <id>] [--model <id>] [--url <address>] [--resume <session>] [--plan]");
             eprintln!("       yana-rt trust status");
             eprintln!("       yana-rt trust {{allow|show|revoke}} <kind>");
             eprintln!("       yana-rt lease list [--json]");
@@ -145,6 +150,7 @@ fn main() -> ExitCode {
         Action::Os {
             action: OsAction::Host { action },
         } => ("os", action.run().map(|()| ExitCode::SUCCESS)),
+        Action::Chat(args) => ("chat", args.run()),
         Action::Trust { action } => ("trust", action.run().map(|()| ExitCode::SUCCESS)),
         Action::Lease { action } => ("lease", action.run().map(|()| ExitCode::SUCCESS)),
         Action::Halt { action } => ("halt", action.run().map(|()| ExitCode::SUCCESS)),
