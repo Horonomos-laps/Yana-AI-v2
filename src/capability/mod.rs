@@ -18,6 +18,7 @@ pub mod file_patch;
 pub mod lease;
 pub mod lsp_config;
 pub mod mcp_config;
+pub mod mcp_disclosure;
 pub mod patch;
 pub mod program_path;
 pub mod repo;
