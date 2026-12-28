@@ -7,7 +7,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug)]
-pub(in crate::capability) struct Dir {
+pub(crate) struct Dir {
     path: PathBuf,
 }
 
@@ -37,6 +37,29 @@ impl Dir {
         match fs::create_dir(self.at(name)?) {
             Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(error),
             _ => self.subdir(name),
+        }
+    }
+
+    /// Not more private than any other folder here.
+    pub fn create_private_subdir(&self, name: &OsStr) -> io::Result<Self> {
+        self.create_subdir(name)
+    }
+
+    /// Not more private than any other file here.
+    pub fn open_private_append(&self, name: &OsStr) -> io::Result<File> {
+        let path = self.at(name)?;
+        let mut options = OpenOptions::new();
+        options.read(true).append(true);
+        match fs::symlink_metadata(&path) {
+            Ok(found) if found.is_file() => options.open(path),
+            Ok(_) => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "not a regular file",
+            )),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                options.create_new(true).open(path)
+            }
+            Err(error) => Err(error),
         }
     }
 

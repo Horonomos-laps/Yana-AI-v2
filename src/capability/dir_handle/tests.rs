@@ -53,6 +53,22 @@ macro_rules! common_tests {
             }
 
             #[test]
+            fn text_is_added_to_the_end_of_a_private_file() {
+                let temp = tempfile::tempdir().unwrap();
+                let dir = open(temp.path());
+                let dir = dir.create_private_subdir(name("d")).unwrap();
+                for text in ["one", "two"] {
+                    let mut file = dir.open_private_append(name("a")).unwrap();
+                    file.write_all(text.as_bytes()).unwrap();
+                }
+                let text = fs::read_to_string(temp.path().join("d/a")).unwrap();
+                assert_eq!(text, "onetwo");
+                dir.create_private_subdir(name("e")).unwrap();
+                assert!(dir.open_private_append(name("e")).is_err(), "a folder");
+                assert!(dir.open_private_append(name("../a")).is_err());
+            }
+
+            #[test]
             fn only_one_plain_name_is_accepted() {
                 let temp = tempfile::tempdir().unwrap();
                 fs::create_dir(temp.path().join("d")).unwrap();
@@ -81,6 +97,11 @@ macro_rules! common_tests {
                 assert!(dir.create_subdir(name("to-dir")).is_err());
                 assert!(dir.open_file(name("to-file")).is_err());
                 assert!(dir.create_new(name("dangling"), 0o600).is_err());
+                assert!(dir.create_private_subdir(name("to-dir")).is_err());
+                for link in ["to-file", "dangling"] {
+                    assert!(dir.open_private_append(name(link)).is_err(), "{link}");
+                }
+                assert!(!temp.path().join("nowhere").exists());
                 let info = dir.info(name("to-dir")).unwrap();
                 assert!(!info.is_dir && !info.is_file);
                 assert!(dir.is_link(name("dangling")) && !dir.is_link(name("file")));
