@@ -32,6 +32,7 @@ mod key_paths;
 pub mod lock;
 mod mcp_targets;
 mod portable;
+pub(crate) mod same_name;
 mod self_mod;
 mod token_budget;
 mod tool_paths;
