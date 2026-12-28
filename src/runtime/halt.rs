@@ -6,7 +6,7 @@
 
 use super::authority::HaltStatus;
 use super::checkpoint::sync_dir;
-use super::level_store::{check_name, record_outside};
+use super::private_file::{check_name, record_outside};
 use crate::capability::config_trust;
 use crate::evidence::signing;
 use anyhow::{ensure, Context, Result};

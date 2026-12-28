@@ -2,13 +2,14 @@
 
 use super::checkpoint::sync_dir;
 use super::level::ControlLevel;
+use super::private_file::{self, check_name, record_outside};
 use crate::capability::config_trust;
 use crate::evidence::signing;
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
-use std::io::{ErrorKind, Read, Write};
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 const MAX_RECORD_BYTES: u64 = 4096;
@@ -44,35 +45,9 @@ impl LevelStore {
 
     pub fn read(&self, root: &Path) -> Result<Option<LevelRecord>> {
         let path = self.path(root)?;
-        let mut options = OpenOptions::new();
-        options.read(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-        }
-        let metadata = match fs::symlink_metadata(&path) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error).context("cannot inspect control level record"),
+        let Some(bytes) = private_file::read(&path, MAX_RECORD_BYTES)? else {
+            return Ok(None);
         };
-        anyhow::ensure!(
-            metadata.is_file(),
-            "control level record must be a regular file"
-        );
-        let file = options
-            .open(path)
-            .context("cannot open control level record")?;
-        anyhow::ensure!(
-            file.metadata()?.is_file(),
-            "control level record must be a regular file"
-        );
-        let mut bytes = Vec::new();
-        file.take(MAX_RECORD_BYTES + 1).read_to_end(&mut bytes)?;
-        anyhow::ensure!(
-            bytes.len() as u64 <= MAX_RECORD_BYTES,
-            "control level record is too large"
-        );
         let record: LevelRecord =
             serde_json::from_slice(&bytes).context("invalid control level record")?;
         check_name(&record.set_by)?;
@@ -128,28 +103,6 @@ impl LevelStore {
         }
         written.context("cannot save control level record")
     }
-}
-
-/// The file in a private `directory` that belongs to the workspace at `root`.
-pub(super) fn record_outside(directory: &Path, root: &Path, extension: &str) -> Result<PathBuf> {
-    let repo = root
-        .canonicalize()
-        .context("cannot resolve the workspace")?;
-    let directory = signing::resolve_existing_prefix(directory)?;
-    anyhow::ensure!(
-        !directory.starts_with(&repo),
-        "private records must be outside the workspace"
-    );
-    let identity = repo.to_str().context("the workspace path must be UTF-8")?;
-    let hash = signing::sha256_hex(identity.as_bytes());
-    Ok(directory.join(format!("{}.{extension}", &hash[..32])))
-}
-
-pub(super) fn check_name(name: &str) -> Result<()> {
-    if name.trim().is_empty() || name.chars().any(char::is_control) {
-        bail!("a name or a reason must be one plain, nonempty line");
-    }
-    Ok(())
 }
 
 #[cfg(test)]
