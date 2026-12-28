@@ -60,3 +60,13 @@ pub(super) fn damaged(provider: &str, what: &'static str) -> Error {
 pub(super) fn refused(what: &'static str) -> Error {
     anyhow!(what)
 }
+
+/// Some providers put the status they would have answered with into the event.
+pub(super) fn coded_status(event: &serde_json::Value) -> u16 {
+    event
+        .pointer("/error/code")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|code| u16::try_from(code).ok())
+        .filter(|code| (400..600).contains(code))
+        .unwrap_or(200)
+}

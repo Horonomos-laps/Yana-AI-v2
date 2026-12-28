@@ -1,7 +1,7 @@
 //! The events of a chat completions stream.
 
 use crate::chat::answer::{count, text, Answer, Finish};
-use crate::chat::failure::event_failure;
+use crate::chat::failure::{coded_status, event_failure};
 use crate::chat::stream::End;
 use crate::model::provider::ChatUsage;
 use crate::model::tool::StreamOutcome;
@@ -30,7 +30,7 @@ impl<'a> Reply<'a> {
         let reason = text(event, "/choices/0/finish_reason");
         // The status was a success long ago, so this is the only sign of a failure.
         if event.get("error").is_some_and(|error| !error.is_null()) || reason == "error" {
-            return Err(event_failure(provider, error_status(event), event));
+            return Err(event_failure(provider, coded_status(event), event));
         }
         let part = text(event, "/choices/0/delta/content");
         if !part.is_empty() {
@@ -76,14 +76,4 @@ fn finish(reason: &str) -> Option<Finish> {
         "content_filter" => Some(Finish::Filtered),
         _ => Some(Finish::Normal),
     }
-}
-
-/// Some providers put the status they would have answered with into the event.
-fn error_status(event: &Value) -> u16 {
-    event
-        .pointer("/error/code")
-        .and_then(Value::as_u64)
-        .and_then(|code| u16::try_from(code).ok())
-        .filter(|code| (400..600).contains(code))
-        .unwrap_or(200)
 }

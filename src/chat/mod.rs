@@ -5,6 +5,7 @@
 //! arrived is complete. An adapter only knows its provider's format.
 
 pub mod anthropic;
+pub mod gemini;
 pub mod gen_options;
 pub mod openai_compat;
 
