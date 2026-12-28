@@ -6,7 +6,9 @@ use std::time::{Duration, Instant};
 #[cfg(unix)]
 mod capture;
 #[cfg(unix)]
-pub(crate) use capture::{capture, Capture, CaptureError};
+pub(crate) use capture::{
+    capture, capture_interruptible, Capture, CaptureError, Limits, StopReason,
+};
 #[cfg(windows)]
 mod windows;
 

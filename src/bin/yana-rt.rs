@@ -4,6 +4,8 @@ use std::time::Duration;
 use clap::{error::ErrorKind, Parser, Subcommand};
 use yana_guard::capability::command::AGENT_CHILD_ENV;
 
+#[path = "yana-rt/authority.rs"]
+mod authority;
 #[path = "yana-rt/credential.rs"]
 mod credential;
 #[path = "yana-rt/host/mod.rs"]
@@ -31,7 +33,7 @@ fn inside_agent_command() -> bool {
 #[derive(Parser)]
 #[command(
     name = "yana-rt",
-    about = "Inspect host status and manage Yana credentials, configuration trust, and capability leases"
+    about = "Inspect host status and signed records, and manage Yana credentials, configuration trust, and capability leases"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -53,6 +55,11 @@ enum Action {
     Lease {
         #[command(subcommand)]
         action: lease::LeaseAction,
+    },
+    /// Read and verify the signed records of what was allowed and what ran.
+    Authority {
+        #[command(subcommand)]
+        action: authority::AuthorityAction,
     },
 }
 
@@ -114,6 +121,8 @@ fn parse_cli() -> Cli {
             eprintln!("       yana-rt trust {{allow|show|revoke}} <kind>");
             eprintln!("       yana-rt lease list [--json]");
             eprintln!("       yana-rt lease revoke <id> [--json]");
+            eprintln!("       yana-rt authority {{receipts|executions}} [--last <n>] [--json]");
+            eprintln!("       yana-rt authority verify [--public-key <file>] [--strict] [--json]");
             std::process::exit(2);
         }
     }
@@ -129,6 +138,7 @@ fn main() -> ExitCode {
         } => ("os", action.run().map(|()| ExitCode::SUCCESS)),
         Action::Trust { action } => ("trust", action.run().map(|()| ExitCode::SUCCESS)),
         Action::Lease { action } => ("lease", action.run().map(|()| ExitCode::SUCCESS)),
+        Action::Authority { action } => ("authority", Ok(action.run())),
     };
     match result {
         Ok(code) => code,

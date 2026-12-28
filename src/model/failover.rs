@@ -16,7 +16,7 @@ mod attempt;
 mod auth;
 mod policy;
 use attempt::RouteAttempt;
-use auth::{auth_error, PrimaryCredentials};
+use auth::{auth_error, rejects_key, KeyAccess, PrimaryCredentials};
 pub use policy::FailoverPolicy;
 
 pub struct FallbackRoute {
@@ -55,6 +55,7 @@ enum RouteOutcome {
     Next(anyhow::Error),
     Stop(anyhow::Error),
     CredentialRejected,
+    ModelForbidden,
     Blocked,
 }
 
@@ -95,7 +96,7 @@ impl FailoverProvider {
         }));
         Self {
             routes,
-            primary_credentials: PrimaryCredentials::default(),
+            primary_credentials: PrimaryCredentials::new(clock),
             policy,
             wait: Box::new(wait),
         }
@@ -140,7 +141,7 @@ impl ChatProvider for FailoverProvider {
         self.check_primary_key(api_key)?;
         let primary = &self.routes[0];
         primary.provider.list_models(api_key).map_err(|error| {
-            if primary.pool.is_none() && auth_error(&error).is_some() {
+            if primary.pool.is_none() && auth_error(&error).is_some_and(rejects_key) {
                 if let Err(error) = self.primary_credentials.reject(api_key) {
                     return error;
                 }
@@ -193,6 +194,9 @@ impl ChatProvider for FailoverProvider {
                 RouteOutcome::CredentialRejected => tried.push(format!(
                     "{label} (credential disabled). Supply a different key."
                 )),
+                RouteOutcome::ModelForbidden => tried.push(format!(
+                    "{label} (credential cooling down for this model). Check the key's model permissions."
+                )),
                 RouteOutcome::Blocked => {
                     tried.push(format!("{label} ({})", route.blocked_reason()))
                 }
@@ -224,9 +228,10 @@ impl FailoverProvider {
         let mut attempt_number = 1;
         loop {
             if caller_key {
-                match self.primary_credentials.is_rejected(default_key) {
-                    Ok(true) => return RouteOutcome::CredentialRejected,
-                    Ok(false) => {}
+                match self.primary_credentials.chat_access(default_key, model) {
+                    Ok(KeyAccess::Rejected) => return RouteOutcome::CredentialRejected,
+                    Ok(KeyAccess::CoolingDown) => return RouteOutcome::ModelForbidden,
+                    Ok(KeyAccess::Available) => {}
                     Err(error) => return RouteOutcome::Stop(error),
                 }
             }
@@ -267,9 +272,11 @@ impl FailoverProvider {
                 },
             );
             let auth_error = result.as_ref().err().and_then(auth_error);
-            if caller_key && auth_error.is_some() {
-                if let Err(error) = self.primary_credentials.reject(key) {
-                    return RouteOutcome::Stop(error);
+            if caller_key {
+                if let Some(typed) = auth_error {
+                    if let Err(error) = self.primary_credentials.report_chat(key, model, typed) {
+                        return RouteOutcome::Stop(error);
+                    }
                 }
             }
             if callback_failed {

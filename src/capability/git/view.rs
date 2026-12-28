@@ -9,6 +9,7 @@ use super::super::{
     repo::canonical_root,
     CapabilityError,
 };
+use super::location::{self, Location};
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
@@ -40,9 +41,8 @@ pub(in crate::capability) fn observe(
     let private =
         Scratch::new(&policy.temporary).map_err(super::super::command_isolation::refused)?;
     let shadow = private.path();
-    populate(&root, shadow).map_err(|error| CapabilityError::Io {
-        detail: format!("prepare Git observation: {error}"),
-    })?;
+    let location = location::find(&root, &policy.home).map_err(unprepared)?;
+    populate(&location, shadow).map_err(unprepared)?;
 
     let mut argv = vec![program];
     argv.extend(
@@ -69,21 +69,26 @@ pub(in crate::capability) fn observe(
     );
     argv.extend(args.iter().map(|arg| (*arg).to_string()));
     let prepared = policy.prepare_observation(&root, argv)?;
-    let mut command = prepared.command(&root, shadow)?;
+    let mut command = prepared.command(&root)?;
+    if let Some(scratch) = prepared.scratch() {
+        command.env("TMPDIR", scratch);
+    }
     command
+        .env("HOME", shadow)
         .env(
             "PATH",
-            safe_path_var(path, &root).unwrap_or_else(|| "/usr/bin:/bin".into()),
+            safe_path_var(path, &location.checkout).unwrap_or_else(|| "/usr/bin:/bin".into()),
         )
         .env(AGENT_CHILD_ENV, "1")
         .env("GIT_DIR", shadow)
-        .env("GIT_WORK_TREE", &root)
+        .env("GIT_WORK_TREE", &location.checkout)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_ATTR_NOSYSTEM", "1")
         .env("GIT_NO_LAZY_FETCH", "1")
         .env("GIT_TERMINAL_PROMPT", "0");
+    prepared.check_size(&command, &root)?;
     let output = run_prepared(command, limit, MAX_STDERR)?;
     if !output.status.success() {
         let error = String::from_utf8_lossy(&output.stderr);
@@ -97,12 +102,19 @@ pub(in crate::capability) fn observe(
     super::decode(output.stdout, output.stdout_truncated)
 }
 
+fn unprepared(error: io::Error) -> CapabilityError {
+    CapabilityError::Io {
+        detail: format!("prepare Git observation: {error}"),
+    }
+}
+
 /// Git may read these objects and refs directly. All files it could interpret as local
-/// configuration live in the private directory. Redirected/reftable repos and object alternates
+/// configuration live in the private directory. Reftable repos and object alternates
 /// require a separate representation and are refused.
-fn populate(root: &Path, shadow: &Path) -> io::Result<()> {
-    let git = root.join(".git");
-    expect_kind(&git, true, false)?;
+fn populate(location: &Location, shadow: &Path) -> io::Result<()> {
+    let (own, git) = (&location.own, &location.common);
+    expect_kind(own, true, false)?;
+    expect_kind(git, true, false)?;
     forbid(&git.join("commondir"))?;
     forbid(&git.join("reftable"))?;
     expect_kind(&git.join("objects"), true, false)?;
@@ -117,20 +129,21 @@ fn populate(root: &Path, shadow: &Path) -> io::Result<()> {
         symlink(source, shadow.join(directory))?;
     }
     // Git accepts HEAD as a file or a relative link directly naming a ref.
-    expect_kind(&git.join("HEAD"), false, false)?;
+    expect_kind(&own.join("HEAD"), false, false)?;
     let head =
-        read_text(open_regular(&git.join("HEAD")), "Git HEAD", 4096).map_err(io::Error::other)?;
+        read_text(open_regular(&own.join("HEAD")), "Git HEAD", 4096).map_err(io::Error::other)?;
     fs::write(shadow.join("HEAD"), head)?;
-    for name in ["index", "packed-refs", "shallow"] {
-        link_file(&git, shadow, name, true)?;
+    link_file(own, shadow, "index", true)?;
+    for name in ["packed-refs", "shallow"] {
+        link_file(git, shadow, name, true)?;
     }
     fs::create_dir(shadow.join("info"))?;
     if expect_kind(&git.join("info"), true, true)? {
         for name in ["info/attributes", "info/exclude"] {
-            link_file(&git, shadow, name, true)?;
+            link_file(git, shadow, name, true)?;
         }
     }
-    for entry in fs::read_dir(&git)? {
+    for entry in fs::read_dir(own)? {
         spend(&mut budget)?;
         let entry = entry?;
         let name = entry.file_name();

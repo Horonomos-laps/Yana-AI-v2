@@ -3,6 +3,8 @@
 use super::{envelope::encode, repo::resolve_existing, CapabilityError};
 use std::path::Path;
 
+#[cfg(unix)]
+mod location;
 #[cfg(all(test, unix))]
 mod tests;
 #[cfg(unix)]

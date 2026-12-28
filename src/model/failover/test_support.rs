@@ -59,6 +59,12 @@ impl ChatProvider for Fake {
     }
     fn list_models(&self, api_key: Option<&str>) -> Result<Vec<ModelInfo>> {
         match api_key {
+            Some("invalid-on-list") => {
+                Err(
+                    ProviderError::from_http(self.name, 401, "reflected invalid-on-list", None)
+                        .into(),
+                )
+            }
             Some("rejected-on-list") => {
                 Err(
                     ProviderError::from_http(self.name, 403, "reflected rejected-on-list", None)

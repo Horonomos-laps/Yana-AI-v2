@@ -104,7 +104,7 @@ pub(super) fn plan_for_mode(
     }
     let mut private: Vec<_> = private_paths(home).collect();
     private.extend_from_slice(additional_private);
-    let read_denied_paths = links::with_targets(private)?;
+    let (mut read_denied_paths, private_inodes) = links::with_targets(private)?;
     let protected = if project_writes {
         write_allowed_paths.push(root.to_path_buf());
         let protected = links::read_only_paths(scan_root)?;
@@ -113,7 +113,15 @@ pub(super) fn plan_for_mode(
     } else {
         links::Protected::default()
     };
+    let (linked_writes, linked_reads) =
+        protected
+            .aliases
+            .deny(root, &protected.inodes, &private_inodes);
     let mut write_denied_paths = protected.paths;
+    write_denied_paths.extend(linked_writes);
+    read_denied_paths.extend(linked_reads);
+    read_denied_paths.sort_unstable();
+    read_denied_paths.dedup();
     write_denied_paths.extend(read_denied_paths.iter().cloned());
 
     // Moving a folder above a protected entry would undermine a path-based denial.

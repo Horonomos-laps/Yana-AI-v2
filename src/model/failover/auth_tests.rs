@@ -10,7 +10,7 @@ fn call(router: &FailoverProvider, key: &str) -> Result<(ChatUsage, StreamOutcom
 fn changing_primary_keys_never_readmits_a_rejected_key() {
     let primary = Fake::new(
         "anthropic",
-        vec![Step::Http(401, ""), Step::Http(403, "")],
+        vec![Step::Http(401, ""), Step::Http(400, "API_KEY_INVALID")],
         Step::Ok("ok"),
     );
     let router = router(primary.clone(), vec![], fast_policy(1));
@@ -115,16 +115,67 @@ fn an_owner_can_revalidate_an_auth_disabled_fallback() {
 }
 
 #[test]
-fn a_model_list_auth_error_also_rejects_the_primary_key() {
+fn a_model_list_key_rejection_also_rejects_the_primary_key() {
     let primary = Fake::new("anthropic", vec![], Step::Ok("ok"));
     let router = router(primary.clone(), vec![], fast_policy(1));
-    let key = "rejected-on-list";
+    let key = "invalid-on-list";
     let error = router.list_models(Some(key)).unwrap_err();
     assert_eq!(kind_of(&error), Some(ProviderErrorKind::Auth));
     assert!(!format!("{error:#} {error:?}").contains(key));
     assert!(call(&router, key).is_err());
     assert!(primary.keys_seen.lock().unwrap().is_empty());
     assert!(call(&router, "new").is_ok());
+}
+
+#[test]
+fn model_list_and_health_forbidden_leave_chat_available() {
+    let primary = Fake::new("anthropic", vec![], Step::Ok("ok"));
+    let router = router(primary.clone(), vec![], fast_policy(1));
+    let key = "rejected-on-list";
+    let error = router.list_models(Some(key)).unwrap_err();
+    assert_eq!(kind_of(&error), Some(ProviderErrorKind::Auth));
+    assert!(error.to_string().contains("permissions"));
+    assert!(!format!("{error:#} {error:?}").contains(key));
+    assert!(call(&router, key).is_ok());
+    assert!(matches!(
+        router.health(Some(key)),
+        ProviderHealth::Unavailable(_)
+    ));
+    assert!(call(&router, key).is_ok());
+    assert_eq!(keys_seen(&primary), [key, key]);
+}
+
+#[test]
+fn chat_forbidden_cools_only_that_key_and_model() {
+    use crate::model::credential_pool::FORBIDDEN_COOLDOWN;
+
+    let primary = Fake::new("anthropic", vec![Step::Http(403, "")], Step::Ok("ok"));
+    let clock = ManualClock::new();
+    let router = FailoverProvider::new(
+        primary.clone(),
+        vec![],
+        fast_policy(1),
+        clock.clone(),
+        |_| panic!("a forbidden response must not wait inline"),
+    );
+    let error = call(&router, "restricted").unwrap_err();
+    assert!(error.to_string().contains("permissions"));
+    let error = call(&router, "restricted").unwrap_err();
+    assert!(error.to_string().contains("cooling down for this model"));
+    assert_eq!(primary.calls(), 1);
+    assert!(router
+        .stream_chat(Some("restricted"), "other", None, &[], &[], &mut |_| Ok(()))
+        .is_ok());
+    assert!(call(&router, "other-key").is_ok());
+    assert!(router.check_primary_key(Some("restricted")).is_ok());
+    clock.advance(FORBIDDEN_COOLDOWN - Duration::from_secs(1));
+    assert!(call(&router, "restricted").is_err());
+    clock.advance(Duration::from_secs(1));
+    assert!(call(&router, "restricted").is_ok());
+    assert_eq!(
+        keys_seen(&primary),
+        ["restricted", "restricted", "other-key", "restricted"]
+    );
 }
 
 #[test]
