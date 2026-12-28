@@ -50,6 +50,7 @@ Moved so far:
 - `src/chat`, Google Gemini (`gemini`): text and images. An answer that a filter stopped is an error; in the original it counted as complete. A conversation that used tools is refused, because this connection cannot send those turns yet; the original sent them empty.
 - `src/chat`, Ollama's own API (`ollama_native`): listing installed and loaded models, pulling and deleting one, always on this machine. A download counts as whole only when the server says so. Pulling and deleting ask nobody here; the caller must.
 - `src/chat`, choosing a connection by the id or alias of a provider (`select_provider`), for `model::wiring` and the failover. Tested together with the real failover: a backup answers when the first provider fails before it says anything, and never continues half an answer.
+- `src/capability/registry`, the list of what Yana can do: for each capability whether it only looks, its risk, whether a person must approve each call, and its arguments. Only what this version can run is listed. `browser.fetch` stays out: the outside browser makes requests that cannot be checked.
 
 Looked at and left in the original repository on purpose: `init` (a second installer with its own settings template and bash hook), `compact` (needs the `capability` module), `bridge` (an experimental local socket hub), `config` and `session_context` (nothing here uses them yet), `provenance` (checks the original layout only) and `skill_quality` (needs data that only the original `eval judge` command writes).
 
