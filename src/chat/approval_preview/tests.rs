@@ -206,3 +206,28 @@ fn what_is_cut_is_said_to_be_cut() {
     );
     assert_eq!(more["additions"], 500);
 }
+
+#[test]
+fn a_preview_stands_for_one_call_only() {
+    let repo = Repo::with("a.txt", "a\n");
+    let command = |text: &str| repo.preview("run_command", json!({"command": text}));
+    assert_eq!(command("echo a"), command("echo a"));
+    let (character, spelled) = (command("echo 'a \u{202e}'"), command("echo 'a \\u{202e}'"));
+    assert_eq!(character["command"], spelled["command"]);
+    assert_ne!(character, spelled);
+
+    // The same start, and a difference only in the part that is not shown.
+    let rows = |last: &str| format!("{}{last}\n", "row\n".repeat(MAX_LINES * 2));
+    let (one, other) = (
+        repo.overwrite("a.txt", &rows("x")),
+        repo.overwrite("a.txt", &rows("y")),
+    );
+    assert_eq!(one["lines"], other["lines"]);
+    assert_ne!(one["after_sha256"], other["after_sha256"]);
+
+    // The same call after the file has changed.
+    let before = repo.overwrite("a.txt", "b\n");
+    assert_eq!(before, repo.overwrite("a.txt", "b\n"));
+    fs::write(repo.0.path().join("a.txt"), "c\n").unwrap();
+    assert_ne!(before, repo.overwrite("a.txt", "b\n"));
+}
