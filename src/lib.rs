@@ -2,6 +2,7 @@
 
 pub mod audit;
 pub mod capability;
+pub mod chat;
 pub mod ci;
 pub mod design;
 pub mod evidence;

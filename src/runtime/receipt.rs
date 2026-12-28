@@ -192,4 +192,4 @@ impl RecordedDecision {
 pub(super) struct ExecutionTicket(ExecutionReceipt);
 
 #[cfg(all(test, unix))]
-pub(super) mod tests;
+pub(crate) mod tests;

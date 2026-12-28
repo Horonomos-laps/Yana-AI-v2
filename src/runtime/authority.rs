@@ -70,7 +70,7 @@ impl YanaAuthorityChain {
                 "the capability registry returned an empty capability name",
             ));
         }
-        if matches!(name, "web.search" | "mcp.call" | "lsp.query") {
+        if sends_data_out(name) && !self.environment.disclosure_is_shown(call) {
             return Ok(deny(
                 "the runtime cannot verify and pin external disclosure for this capability",
             ));
@@ -100,10 +100,11 @@ impl YanaAuthorityChain {
                 Ok(deny("no verified human approval for this call"))
             };
         }
-        let built_in_approval = matches!(
-            name,
-            GRANTABLE_CAPABILITY | "file.write" | "file.patch" | "config.write"
-        );
+        let built_in_approval = sends_data_out(name)
+            || matches!(
+                name,
+                GRANTABLE_CAPABILITY | "file.write" | "file.patch" | "config.write"
+            );
         if !capability.requires_human_approval && !built_in_approval {
             return Ok(narrow_by_intent(context, call, allowed));
         }
@@ -192,7 +193,10 @@ impl YanaAuthorityChain {
         facts: &CallFacts<'_>,
         subject: Option<&str>,
     ) -> Result<AuthorityDecision> {
-        if let Some(subject) = subject.filter(|_| facts.capability != "config.write") {
+        // Nobody has seen where such a call goes, so no lease stands in for the person.
+        let lease_may_cover =
+            facts.capability != "config.write" && !sends_data_out(facts.capability);
+        if let Some(subject) = subject.filter(|_| lease_may_cover) {
             if let Some(store) = self.environment.delegated_lease_store(facts.root)? {
                 if let Some(id) = store.try_consume_matching(
                     subject,
@@ -231,6 +235,10 @@ impl RuntimeAuthority for YanaAuthorityChain {
     fn authorize_approved_tool(&self, context: &TurnContext, call: &ToolCall) -> AuthorityDecision {
         self.decide(context, call, true)
     }
+}
+
+fn sends_data_out(capability: &str) -> bool {
+    matches!(capability, "web.search" | "mcp.call" | "lsp.query")
 }
 
 fn protected_floor(facts: &CallFacts<'_>) -> Option<AuthorityDecision> {

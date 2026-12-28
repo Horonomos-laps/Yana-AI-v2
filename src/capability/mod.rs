@@ -25,6 +25,7 @@ pub mod mcp_config;
 pub mod mcp_disclosure;
 pub mod patch;
 pub mod program_path;
+pub mod registry;
 pub mod repo;
 mod server_list;
 mod swap_point;

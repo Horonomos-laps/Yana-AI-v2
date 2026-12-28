@@ -12,6 +12,7 @@ pub trait ToolExecutor: Send + Sync {
 pub struct ApprovedTool<'a> {
     context: &'a TurnContext,
     call: &'a ToolCall,
+    cancellation: &'a CancellationToken,
 }
 
 impl<'a> ApprovedTool<'a> {
@@ -21,6 +22,11 @@ impl<'a> ApprovedTool<'a> {
 
     pub fn call(&self) -> &'a ToolCall {
         self.call
+    }
+
+    /// For a tool that takes long: to stop early when the person cancels the turn.
+    pub fn cancellation(&self) -> &'a CancellationToken {
+        self.cancellation
     }
 }
 
@@ -130,9 +136,11 @@ impl TurnEngine {
         let result = if cancellation.is_cancelled() {
             None
         } else {
-            let mut result = self
-                .executor
-                .execute_approved(ApprovedTool { context, call });
+            let mut result = self.executor.execute_approved(ApprovedTool {
+                context,
+                call,
+                cancellation,
+            });
             result.call_id.clone_from(&call.id);
             Some(result)
         };

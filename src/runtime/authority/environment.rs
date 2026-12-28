@@ -32,6 +32,13 @@ pub trait AuthorityEnvironment: Send + Sync {
         Ok(false)
     }
 
+    /// True only when, for this kind of call, the person is shown where it sends data and
+    /// `confirmed_approval` holds the approval to exactly that. Without it, a call that sends
+    /// data out is refused.
+    fn disclosure_is_shown(&self, _call: &ToolCall) -> bool {
+        false
+    }
+
     /// True only when the app can establish that the person is present.
     fn person_present(&self, _root: &Path) -> Result<bool> {
         Ok(false)
