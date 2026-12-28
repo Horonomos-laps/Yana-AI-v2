@@ -218,7 +218,7 @@ fn disabled_route_gives_a_clear_error() {
     let primary = Fake::new("primary", vec![], Step::Http(401, "bad key"));
     let router = router(primary.clone(), vec![], fast_policy(1));
     assert!(run(&router).0.is_err());
-    // An auth failure disables the breaker immediately.
+    // An auth failure rejects this caller credential immediately.
     let error = run(&router).0.unwrap_err();
     assert!(error.to_string().contains("credential disabled"), "{error}");
     assert_eq!(primary.calls(), 1);
@@ -382,4 +382,15 @@ fn tool_calls_without_offered_tools_are_rejected() {
         "provider returned tool calls without tools"
     );
     assert_eq!(backup.calls(), 0);
+}
+
+#[test]
+fn fallback_summary_keeps_model_not_found_guidance_in_plain_display() {
+    let primary = Fake::new("openai", vec![], Step::Http(404, "model and opaque key"));
+    let backup = Fake::new("anthropic", vec![], Step::Http(503, "busy"));
+    let router = router(primary, vec![route(&backup, "b", None)], fast_policy(1));
+    let error = run(&router).0.unwrap_err().to_string();
+    assert!(error.contains("check its ID and your account's access"));
+    assert!(error.contains("retry later or try another provider"));
+    assert!(!error.contains("opaque key"));
 }

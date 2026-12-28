@@ -48,6 +48,24 @@ pub struct RecoveryHint {
 }
 
 impl ProviderErrorKind {
+    /// Fixed user-facing guidance. Provider responses only affect classification.
+    pub fn guidance(self) -> &'static str {
+        use ProviderErrorKind::*;
+        match self {
+            RateLimited => "The request limit was reached, so wait before trying again.",
+            QuotaExhausted => "The provider quota is exhausted, so check your usage and billing limits.",
+            ContextOverflow => "The input exceeds the model's context window, so shorten the prompt or choose a model with more context.",
+            Auth => "The provider rejected access, so check the API key and its permissions.",
+            Overloaded => "The provider is busy, so retry later or try another provider.",
+            ServerError => "The provider had a server error, so retry later or check its status.",
+            Timeout => "The request timed out, so retry or check your connection.",
+            Network => "The provider could not be reached, so check your connection and endpoint.",
+            ModelNotFound => "The model is unavailable, so check its ID and your account's access.",
+            BadRequest => "The request was rejected, so check the model settings and input.",
+            Unknown => "The request failed for an unrecognized reason, so check the provider status and configuration.",
+        }
+    }
+
     pub fn hint(self) -> RecoveryHint {
         use ProviderErrorKind::*;
         let (retry_same, rotate_credential, fallback_provider) = match self {
@@ -118,9 +136,10 @@ impl fmt::Display for ProviderError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let provider = self.provider.unwrap_or("provider");
         match self.status {
-            Some(status) => write!(f, "{provider} error ({status}): {:?}", self.kind),
-            None => write!(f, "{provider} request failed: {:?}", self.kind),
-        }
+            Some(status) => write!(f, "{provider} error ({status}): {:?}", self.kind)?,
+            None => write!(f, "{provider} request failed: {:?}", self.kind)?,
+        };
+        write!(f, ". {}", self.kind.guidance())
     }
 }
 

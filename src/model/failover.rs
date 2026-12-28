@@ -1,7 +1,7 @@
 //! Ordered provider failover with per-route breakers and optional key pools.
 
 use super::catalog::find_provider;
-use super::circuit_breaker::{Attempt, AttemptOutcome, CircuitBreaker, ProviderHealthState};
+use super::circuit_breaker::{AttemptOutcome, CircuitBreaker, ProviderHealthState};
 use super::credential_pool::{Clock, CredentialPool, Lease, Secret};
 use super::provider::{
     ChatMessage, ChatProvider, ChatUsage, ModelInfo, ProviderHealth, RuntimeKind,
@@ -12,7 +12,11 @@ use anyhow::{anyhow, Result};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+mod attempt;
+mod auth;
 mod policy;
+use attempt::RouteAttempt;
+use auth::{auth_error, PrimaryCredentials};
 pub use policy::FailoverPolicy;
 
 pub struct FallbackRoute {
@@ -33,6 +37,7 @@ struct Route {
 
 pub struct FailoverProvider {
     routes: Vec<Route>,
+    primary_credentials: PrimaryCredentials,
     policy: FailoverPolicy,
     wait: Box<dyn Fn(Duration) + Send + Sync>,
 }
@@ -49,6 +54,7 @@ enum RouteOutcome {
     Done(ChatUsage, StreamOutcome),
     Next(anyhow::Error),
     Stop(anyhow::Error),
+    CredentialRejected,
     Blocked,
 }
 
@@ -89,6 +95,7 @@ impl FailoverProvider {
         }));
         Self {
             routes,
+            primary_credentials: PrimaryCredentials::default(),
             policy,
             wait: Box::new(wait),
         }
@@ -130,19 +137,26 @@ impl ChatProvider for FailoverProvider {
     }
 
     fn list_models(&self, api_key: Option<&str>) -> Result<Vec<ModelInfo>> {
-        self.routes[0]
-            .provider
-            .list_models(api_key)
-            .map_err(|error| ProviderError::safe_error(&error, "provider model list failed"))
+        self.check_primary_key(api_key)?;
+        let primary = &self.routes[0];
+        primary.provider.list_models(api_key).map_err(|error| {
+            if primary.pool.is_none() && auth_error(&error).is_some() {
+                if let Err(error) = self.primary_credentials.reject(api_key) {
+                    return error;
+                }
+            }
+            ProviderError::safe_error(&error, "provider model list failed")
+        })
     }
 
     fn health(&self, api_key: Option<&str>) -> ProviderHealth {
-        match self.routes[0].provider.health(api_key) {
-            ProviderHealth::Unavailable(_) => {
-                ProviderHealth::Unavailable("backend unavailable".into())
-            }
-            state => state,
+        if let Err(error) = self.check_primary_key(api_key) {
+            return ProviderHealth::Unavailable(error.to_string());
         }
+        self.routes[0]
+            .provider
+            .health(api_key)
+            .without_backend_detail()
     }
 
     fn stream_chat(
@@ -169,12 +183,16 @@ impl ChatProvider for FailoverProvider {
                 RouteOutcome::Done(usage, outcome) => return Ok((usage, outcome)),
                 RouteOutcome::Stop(error) => return Err(error),
                 RouteOutcome::Next(error) => {
-                    let reason = error
-                        .downcast_ref::<ProviderError>()
-                        .map_or_else(|| error.to_string(), |typed| format!("{:?}", typed.kind));
-                    tried.push(format!("{label} ({reason})"));
+                    let reason = error.downcast_ref::<ProviderError>().map_or_else(
+                        || format!("{label} ({error})"),
+                        |typed| format!("{label} ({:?}). {}", typed.kind, typed.kind.guidance()),
+                    );
+                    tried.push(reason);
                     last_error = Some(error);
                 }
+                RouteOutcome::CredentialRejected => tried.push(format!(
+                    "{label} (credential disabled). Supply a different key."
+                )),
                 RouteOutcome::Blocked => {
                     tried.push(format!("{label} ({})", route.blocked_reason()))
                 }
@@ -199,11 +217,19 @@ impl FailoverProvider {
             None => (turn.api_key, turn.model),
             Some(model) => (route.api_key.as_ref().map(Secret::expose), model.as_str()),
         };
+        let caller_key = route.model.is_none() && route.pool.is_none();
         let mut lease = None;
         let mut last_failure = None;
         let mut rejected = Vec::new();
         let mut attempt_number = 1;
         loop {
+            if caller_key {
+                match self.primary_credentials.is_rejected(default_key) {
+                    Ok(true) => return RouteOutcome::CredentialRejected,
+                    Ok(false) => {}
+                    Err(error) => return RouteOutcome::Stop(error),
+                }
+            }
             let Some(attempt) = RouteAttempt::acquire(&route.breaker) else {
                 return last_failure.map_or(RouteOutcome::Blocked, RouteOutcome::after_failure);
             };
@@ -240,7 +266,20 @@ impl FailoverProvider {
                     Ok(())
                 },
             );
+            let auth_error = result.as_ref().err().and_then(auth_error);
+            if caller_key && auth_error.is_some() {
+                if let Err(error) = self.primary_credentials.reject(key) {
+                    return RouteOutcome::Stop(error);
+                }
+            }
             if callback_failed {
+                if let Some(typed) = auth_error {
+                    if let (Some(pool), Some(current)) = (&route.pool, lease.as_ref()) {
+                        pool.report(current, typed);
+                    } else if !caller_key {
+                        attempt.finish(AttemptOutcome::Failure(Some(401)));
+                    }
+                }
                 return RouteOutcome::Stop(anyhow!("stream output callback failed"));
             }
 
@@ -276,13 +315,14 @@ impl FailoverProvider {
                 }
             }
 
-            // A pooled auth or quota failure belongs to the key, even when
-            // every key is parked. It must not disable the whole route.
-            let circuit_outcome = match (typed.kind, route.pool.is_some()) {
-                (ProviderErrorKind::Auth | ProviderErrorKind::QuotaExhausted, true) => {
+            let circuit_outcome = match typed.kind {
+                ProviderErrorKind::Auth if caller_key || route.pool.is_some() => {
                     AttemptOutcome::NoHealthSignal
                 }
-                (ProviderErrorKind::Auth, false) => AttemptOutcome::Failure(Some(401)),
+                ProviderErrorKind::QuotaExhausted if route.pool.is_some() => {
+                    AttemptOutcome::NoHealthSignal
+                }
+                ProviderErrorKind::Auth => AttemptOutcome::Failure(Some(401)),
                 _ => AttemptOutcome::Failure(typed.status),
             };
             attempt.finish(circuit_outcome);
@@ -321,7 +361,9 @@ impl Route {
 
     fn blocked_reason(&self) -> &'static str {
         match self.health_state() {
-            Some(ProviderHealthState::Disabled) => "credential disabled",
+            Some(ProviderHealthState::Disabled) => {
+                "credential disabled. Verify fallback access and revalidate the route"
+            }
             Some(ProviderHealthState::Cooldown) => "cooling down or probing",
             _ => "unavailable",
         }
@@ -340,41 +382,8 @@ impl Route {
     }
 }
 
-/// Return a probe to the breaker even when the call exits without a health
-/// signal, including if a provider or callback unwinds.
-struct RouteAttempt<'a> {
-    breaker: &'a Mutex<CircuitBreaker>,
-    attempt: Option<Attempt>,
-}
-
-impl<'a> RouteAttempt<'a> {
-    fn acquire(breaker: &'a Mutex<CircuitBreaker>) -> Option<Self> {
-        let attempt = breaker.lock().ok()?.acquire_attempt()?;
-        Some(Self {
-            breaker,
-            attempt: Some(attempt),
-        })
-    }
-
-    fn finish(mut self, outcome: AttemptOutcome) {
-        self.complete(outcome);
-    }
-
-    fn complete(&mut self, outcome: AttemptOutcome) {
-        if let (Some(attempt), Ok(mut breaker)) = (self.attempt.take(), self.breaker.lock()) {
-            breaker.finish_attempt(attempt, outcome);
-        }
-    }
-}
-
-impl Drop for RouteAttempt<'_> {
-    fn drop(&mut self) {
-        if self.attempt.is_some() {
-            self.complete(AttemptOutcome::NoHealthSignal);
-        }
-    }
-}
-
+#[cfg(test)]
+mod auth_tests;
 #[cfg(test)]
 mod pool_tests;
 #[cfg(test)]

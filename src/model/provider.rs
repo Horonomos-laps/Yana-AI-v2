@@ -78,6 +78,15 @@ pub enum ProviderHealth {
     Unavailable(String),
 }
 
+impl ProviderHealth {
+    pub(super) fn without_backend_detail(self) -> Self {
+        match self {
+            Self::Unavailable(_) => Self::Unavailable("backend unavailable".into()),
+            state => state,
+        }
+    }
+}
+
 /// Deliberately has no `System` variant. The system prompt is its own
 /// separate parameter on `ChatProvider::stream_chat`, never part of the
 /// message array — a message loaded from a `--resume` history file

@@ -158,7 +158,37 @@ fn hint_table_matches_contract() {
 #[test]
 fn display_keeps_provider_and_status_with_a_safe_class() {
     let e = ProviderError::from_http("anthropic", 429, "slow down", None);
-    assert_eq!(e.to_string(), "anthropic error (429): RateLimited");
+    assert_eq!(
+        e.to_string(),
+        "anthropic error (429): RateLimited. The request limit was reached, so wait before trying again."
+    );
+}
+
+#[test]
+fn every_error_kind_offers_fixed_advice_without_reflecting_the_body() {
+    let marker = "opaque_test_credential";
+    for (status, body, action) in [
+        (429, "", "wait before trying again"),
+        (402, "", "check your usage and billing"),
+        (413, "prompt is too long", "shorten the prompt"),
+        (401, "", "check the API key"),
+        (503, "", "try another provider"),
+        (500, "", "check its status"),
+        (408, "", "check your connection"),
+        (404, "model missing", "check its ID"),
+        (400, "", "check the model settings"),
+        (302, "", "check the provider status and configuration"),
+    ] {
+        let error = ProviderError::from_http("openai", status, &format!("{body} {marker}"), None);
+        assert!(error.to_string().contains(action));
+        assert!(!format!("{error} {error:?}").contains(marker));
+    }
+    let transport = ureq::Error::Io(std::io::Error::other(marker));
+    let error = ProviderError::from_transport("openai", &transport);
+    assert!(error
+        .to_string()
+        .contains("check your connection and endpoint"));
+    assert!(!format!("{error} {error:?}").contains(marker));
 }
 
 #[test]

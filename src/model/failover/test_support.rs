@@ -14,6 +14,7 @@ pub(super) enum Step {
     /// A failure that carries a `Retry-After` of this many seconds.
     HttpRetryAfter(u16, u64),
     HttpAfterOutput(u16),
+    AuthAfterCallbackError,
     Untyped,
     ReflectKey(bool),
     ToolCalls,
@@ -58,6 +59,12 @@ impl ChatProvider for Fake {
     }
     fn list_models(&self, api_key: Option<&str>) -> Result<Vec<ModelInfo>> {
         match api_key {
+            Some("rejected-on-list") => {
+                Err(
+                    ProviderError::from_http(self.name, 403, "reflected rejected-on-list", None)
+                        .into(),
+                )
+            }
             Some(key) => Err(anyhow::anyhow!("model list echoed {key}")),
             None => Ok(vec![ModelInfo::named(self.default_model())]),
         }
@@ -99,6 +106,10 @@ impl ChatProvider for Fake {
                 Err(anyhow::Error::new(ProviderError::from_http(
                     self.name, status, "cut", None,
                 )))
+            }
+            Step::AuthAfterCallbackError => {
+                assert!(on_chunk("partial").is_err());
+                Err(ProviderError::from_http(self.name, 403, "", None).into())
             }
             Step::ReflectKey(classified) => {
                 let detail = format!("upstream echoed {}", api_key.unwrap_or_default());
