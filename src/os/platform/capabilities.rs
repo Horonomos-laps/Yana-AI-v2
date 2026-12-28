@@ -4,25 +4,31 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum Support {
+pub enum Support {
     Supported,
     Unsupported,
     #[default]
     Unknown,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
-pub(super) struct PlatformCapabilities {
-    pub(super) native_service_manager: Support,
-    pub(super) filesystem_events: Support,
-    pub(super) secure_secret_storage: Support,
-    pub(super) process_containment: Support,
-    pub(super) native_notifications: Support,
-    pub(super) accelerator_telemetry: Support,
+impl Support {
+    pub fn is_supported(self) -> bool {
+        self == Self::Supported
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PlatformCapabilities {
+    pub native_service_manager: Support,
+    pub filesystem_events: Support,
+    pub secure_secret_storage: Support,
+    pub process_containment: Support,
+    pub native_notifications: Support,
+    pub accelerator_telemetry: Support,
 }
 
 impl PlatformCapabilities {
-    pub(super) fn write(&self, mut output: impl Write) -> io::Result<()> {
+    pub fn write(&self, mut output: impl Write) -> io::Result<()> {
         writeln!(output, "  Capabilities")?;
         writeln!(
             output,
@@ -60,6 +66,13 @@ impl PlatformCapabilities {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn is_supported_is_true_only_for_the_supported_variant() {
+        assert!(Support::Supported.is_supported());
+        assert!(!Support::Unsupported.is_supported());
+        assert!(!Support::Unknown.is_supported());
+    }
 
     #[test]
     fn unknown_serializes_as_its_own_distinct_value_not_false() {

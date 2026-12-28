@@ -7,6 +7,7 @@ use super::{
     logical_cores,
     probe::nvidia_gpus,
     profile::{AcceleratorInfo, CpuProfile, MemoryModelKind, MemoryProfile},
+    program::Probe,
 };
 #[cfg(target_os = "linux")]
 use std::{fs, path::Path, time::Instant};
@@ -64,14 +65,16 @@ fn parse_vendor(text: &str) -> Option<String> {
 
 #[cfg(target_os = "linux")]
 pub(super) fn memory_profile(_deadline: Instant) -> MemoryProfile {
-    let total_bytes = fs::read_to_string("/proc/meminfo")
-        .ok()
-        .and_then(|text| parse_proc_meminfo(&text))
-        .map(|(total, _)| total);
+    let total_bytes = memory_stats().map(|(total, _)| total);
     MemoryProfile {
         total_bytes,
         model: MemoryModelKind::Unknown,
     }
+}
+
+#[cfg(target_os = "linux")]
+pub(in crate::os) fn memory_stats() -> Option<(u64, u64)> {
+    parse_proc_meminfo(&fs::read_to_string("/proc/meminfo").ok()?)
 }
 
 fn parse_proc_meminfo(text: &str) -> Option<(u64, u64)> {
@@ -88,12 +91,16 @@ fn parse_proc_meminfo(text: &str) -> Option<(u64, u64)> {
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn accelerator_info(deadline: Instant) -> Vec<AcceleratorInfo> {
-    nvidia_gpus(deadline)
-        .unwrap_or_else(platform_gpus)
+pub(super) fn accelerator_info(deadline: Instant, probe: Probe<'_>) -> Vec<AcceleratorInfo> {
+    accelerator_gpus(deadline, probe)
         .into_iter()
         .map(AcceleratorInfo::from)
         .collect()
+}
+
+#[cfg(target_os = "linux")]
+pub(in crate::os) fn accelerator_gpus(deadline: Instant, probe: Probe<'_>) -> Vec<GpuSnapshot> {
+    nvidia_gpus(deadline, probe).unwrap_or_else(platform_gpus)
 }
 
 #[cfg(target_os = "linux")]

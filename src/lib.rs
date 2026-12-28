@@ -16,6 +16,7 @@ pub mod install;
 pub mod map;
 pub mod model;
 pub mod observability;
+pub mod os;
 pub mod provider_catalog;
 pub mod research;
 pub mod route;

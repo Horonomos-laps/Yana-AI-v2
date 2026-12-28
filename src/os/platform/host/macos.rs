@@ -7,25 +7,25 @@ use serde_json::Value;
 use super::gpu::GpuSnapshot;
 use super::profile::{AcceleratorInfo, MemoryModelKind};
 #[cfg(target_os = "macos")]
+use super::program::{Probe, ProbeProgram};
+#[cfg(target_os = "macos")]
 use super::{
     capabilities::{PlatformCapabilities, Support},
     logical_cores,
-    probe::{nvidia_gpus, probe_stdout},
+    probe::nvidia_gpus,
     profile::{CpuProfile, MemoryProfile},
 };
-#[cfg(target_os = "macos")]
-use crate::program::Program;
 
 #[cfg(target_os = "macos")]
-pub(super) fn cpu_profile(deadline: Instant) -> CpuProfile {
-    let logical_cores = sysctl("hw.logicalcpu", deadline)
+pub(super) fn cpu_profile(deadline: Instant, probe: Probe<'_>) -> CpuProfile {
+    let logical_cores = sysctl("hw.logicalcpu", deadline, probe)
         .as_deref()
         .and_then(parse_number)
         .unwrap_or_else(logical_cores);
-    let physical_cores = sysctl("hw.physicalcpu", deadline)
+    let physical_cores = sysctl("hw.physicalcpu", deadline, probe)
         .as_deref()
         .and_then(parse_number);
-    let vendor = sysctl("machdep.cpu.brand_string", deadline)
+    let vendor = sysctl("machdep.cpu.brand_string", deadline, probe)
         .as_deref()
         .and_then(parse_vendor);
     CpuProfile {
@@ -36,8 +36,8 @@ pub(super) fn cpu_profile(deadline: Instant) -> CpuProfile {
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn memory_profile(deadline: Instant) -> MemoryProfile {
-    let total_bytes = sysctl("hw.memsize", deadline)
+pub(super) fn memory_profile(deadline: Instant, probe: Probe<'_>) -> MemoryProfile {
+    let total_bytes = sysctl("hw.memsize", deadline, probe)
         .as_deref()
         .and_then(parse_number);
     let model = if std::env::consts::ARCH == "aarch64" {
@@ -49,8 +49,8 @@ pub(super) fn memory_profile(deadline: Instant) -> MemoryProfile {
 }
 
 #[cfg(target_os = "macos")]
-fn sysctl(key: &str, deadline: Instant) -> Option<String> {
-    probe_stdout(Program::Sysctl, &["-n", key], deadline)
+pub(in crate::os) fn sysctl(key: &str, deadline: Instant, probe: Probe<'_>) -> Option<String> {
+    probe(ProbeProgram::Sysctl, &["-n", key], deadline)
 }
 
 fn parse_number<T: FromStr>(text: &str) -> Option<T> {
@@ -63,20 +63,24 @@ fn parse_vendor(text: &str) -> Option<String> {
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn accelerator_info(deadline: Instant) -> Vec<AcceleratorInfo> {
-    nvidia_gpus(deadline)
-        .unwrap_or_else(|| {
-            probe_stdout(
-                Program::SystemProfiler,
-                &["SPDisplaysDataType", "-json"],
-                deadline,
-            )
-            .as_deref()
-            .map_or_else(Vec::new, parse_macos_gpus)
-        })
+pub(super) fn accelerator_info(deadline: Instant, probe: Probe<'_>) -> Vec<AcceleratorInfo> {
+    accelerator_gpus(deadline, probe)
         .into_iter()
         .map(classify_gpu)
         .collect()
+}
+
+#[cfg(target_os = "macos")]
+pub(in crate::os) fn accelerator_gpus(deadline: Instant, probe: Probe<'_>) -> Vec<GpuSnapshot> {
+    nvidia_gpus(deadline, probe).unwrap_or_else(|| {
+        probe(
+            ProbeProgram::SystemProfiler,
+            &["SPDisplaysDataType", "-json"],
+            deadline,
+        )
+        .as_deref()
+        .map_or_else(Vec::new, parse_macos_gpus)
+    })
 }
 
 fn parse_macos_gpus(text: &str) -> Vec<GpuSnapshot> {
@@ -137,7 +141,7 @@ pub(super) fn capabilities() -> PlatformCapabilities {
         native_service_manager: Support::Supported,
         filesystem_events: Support::Supported,
         secure_secret_storage: Support::Supported,
-        process_containment: Support::Supported,
+        process_containment: Support::Unknown,
         native_notifications: Support::Supported,
         accelerator_telemetry: Support::Unknown,
     }

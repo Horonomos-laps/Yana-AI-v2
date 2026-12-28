@@ -4,33 +4,33 @@ use serde::{Deserialize, Serialize};
 
 use super::capabilities::{PlatformCapabilities, Support};
 
-#[derive(Debug, Serialize, Deserialize)]
-pub(super) struct HostProfile {
-    pub(super) schema_version: u32,
-    pub(super) os: String,
-    pub(super) arch: String,
-    pub(super) cpu: CpuProfile,
-    pub(super) memory: MemoryProfile,
-    pub(super) accelerators: Vec<AcceleratorInfo>,
-    pub(super) capabilities: PlatformCapabilities,
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HostProfile {
+    pub schema_version: u32,
+    pub os: String,
+    pub arch: String,
+    pub cpu: CpuProfile,
+    pub memory: MemoryProfile,
+    pub accelerators: Vec<AcceleratorInfo>,
+    pub capabilities: PlatformCapabilities,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-pub(super) struct CpuProfile {
-    pub(super) logical_cores: usize,
-    pub(super) physical_cores: Option<usize>,
-    pub(super) vendor: Option<String>,
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CpuProfile {
+    pub logical_cores: usize,
+    pub physical_cores: Option<usize>,
+    pub vendor: Option<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-pub(super) struct MemoryProfile {
-    pub(super) total_bytes: Option<u64>,
-    pub(super) model: MemoryModelKind,
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MemoryProfile {
+    pub total_bytes: Option<u64>,
+    pub model: MemoryModelKind,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum MemoryModelKind {
+pub enum MemoryModelKind {
     Unified,
     Dedicated,
     Shared,
@@ -39,25 +39,25 @@ pub(super) enum MemoryModelKind {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum AcceleratorKind {
+pub enum AcceleratorKind {
     Gpu,
     Npu,
     Unknown,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-pub(super) struct AcceleratorInfo {
-    pub(super) kind: AcceleratorKind,
-    pub(super) vendor: Option<String>,
-    pub(super) name: String,
-    pub(super) backend: Option<String>,
-    pub(super) memory_model: MemoryModelKind,
-    pub(super) dedicated_memory_bytes: Option<u64>,
-    pub(super) telemetry: Support,
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AcceleratorInfo {
+    pub kind: AcceleratorKind,
+    pub vendor: Option<String>,
+    pub name: String,
+    pub backend: Option<String>,
+    pub memory_model: MemoryModelKind,
+    pub dedicated_memory_bytes: Option<u64>,
+    pub telemetry: Support,
 }
 
 impl HostProfile {
-    pub(super) fn write(&self, json: bool, mut output: impl Write) -> anyhow::Result<()> {
+    pub fn write(&self, json: bool, mut output: impl Write) -> anyhow::Result<()> {
         if json {
             serde_json::to_writer_pretty(&mut output, self)?;
             writeln!(output)?;
@@ -103,4 +103,5 @@ impl HostProfile {
 }
 
 #[cfg(test)]
+#[path = "host/profile/tests.rs"]
 mod tests;
