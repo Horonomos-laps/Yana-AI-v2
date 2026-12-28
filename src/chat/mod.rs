@@ -8,6 +8,7 @@ pub mod anthropic;
 pub mod approval_preview;
 pub mod gemini;
 pub mod gen_options;
+pub mod input;
 pub mod ollama_native;
 pub mod openai_compat;
 pub mod tools;
