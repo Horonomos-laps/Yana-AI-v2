@@ -58,6 +58,7 @@ Moved so far:
 - `src/chat/environment` and `src/chat/executor`, the runtime's side of a chat: which capability a tool is, whether work is stopped, and running the ten tools. A person's yes counts for one call of one turn, and only while the call would still do what they were shown; if the file or the search address changed since, it is refused. Nothing starts a chat yet.
 - `src/chat/input`, the text a person is typing: several lines, any language, the cursor by character, word and line.
 - `src/chat/history` and `src/chat/settings`, the conversations and preferences of a project, in the original's files. The files are private, limited in size, and no link is followed. A damaged line costs only itself, and a tool call that never got a result is completed, so that the conversation can go on.
+- `src/chat/session`, one conversation for any client, without a screen of its own: it saves each message, runs the turn, and stops when a call needs a person's yes. A yes counts for exactly the call that was shown, once. When a provider fails or the person stops a turn, what was said and done until then is kept, and the conversation can go on.
 
 Looked at and left in the original repository on purpose: `init` (a second installer with its own settings template and bash hook), `compact` (needs the `capability` module), `bridge` (an experimental local socket hub), `config` and `session_context` (nothing here uses them yet), `provenance` (checks the original layout only) and `skill_quality` (needs data that only the original `eval judge` command writes).
 
