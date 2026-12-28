@@ -6,6 +6,7 @@
 
 use super::error::CapabilityError;
 use super::file_mutation::{self, FileMutationDiff, FileMutationKind, FileMutationOutcome};
+use crate::guard::same_name::folded;
 use std::path::Path;
 
 const CONFIG_DIR: &str = "core/config";
@@ -27,7 +28,7 @@ fn config_relative_path(requested: &str) -> Result<String, CapabilityError> {
         });
     }
     // As a file system that ignores letter case would compare them.
-    if file_mutation::folded(stripped) == LOCK_FILE_NAME {
+    if folded(stripped) == LOCK_FILE_NAME {
         return Err(CapabilityError::InvalidInput {
             detail: format!(
                 "{LOCK_FILE_NAME} cannot be written through config.write — it is regenerated only by core/scripts/update-core-lock.sh after a human reviews the underlying change (67-core-integrity-lock-law)"
