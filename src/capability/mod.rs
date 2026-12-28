@@ -21,5 +21,6 @@ pub mod program_path;
 pub mod repo;
 mod swap_point;
 pub mod untrusted;
+pub mod web_search;
 
 pub use error::CapabilityError;
