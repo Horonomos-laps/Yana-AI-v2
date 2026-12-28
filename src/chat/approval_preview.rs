@@ -17,10 +17,14 @@ use crate::capability::file_mutation::{propose_file_write, FileMutationDiff};
 use crate::capability::file_patch::{parse_patch_call, propose_file_patch};
 use crate::capability::patch::{EditReport, MatchLevel};
 use crate::capability::web_search::disclose;
+use crate::evidence::signing::sha256_hex;
 use serde_json::{json, Value};
 use std::path::Path;
 
 /// `None` for a tool that needs no approval, and for an unknown one.
+///
+/// The same call in the same project gives the same value, and any other call gives another one:
+/// an approval can be tied to it. A value with `error` must never be approved.
 pub fn for_call(root: &Path, tool: &str, arguments_json: &str) -> Option<Value> {
     let preview = match tool {
         "run_command" => command(arguments_json),
@@ -31,7 +35,10 @@ pub fn for_call(root: &Path, tool: &str, arguments_json: &str) -> Option<Value> 
         _ => return None,
     };
     // An error can repeat a path that the model chose.
-    Some(preview.unwrap_or_else(|error| json!({"error": visible(&error)})))
+    let mut preview = preview.unwrap_or_else(|error| json!({"error": visible(&error)}));
+    // Two different calls can look the same once unseen characters are spelled out.
+    preview["arguments_sha256"] = sha256_hex(arguments_json.as_bytes()).into();
+    Some(preview)
 }
 
 fn command(arguments_json: &str) -> Result<Value, String> {

@@ -71,7 +71,7 @@ impl Compact {
     fn show(&mut self, line: &str) {
         let (sign, body) = line.split_at_checked(2).unwrap_or(("", line));
         // An added line is what the person approves: hiding it would let any line pass unread by
-        // naming a secret in it. The model wrote it, so it is no secret from the model.
+        // naming a secret in it.
         if sign != "+ " && looks_like_a_secret(body) {
             self.redacted += 1;
             self.lines.push(format!("{sign}{REDACTED}"));

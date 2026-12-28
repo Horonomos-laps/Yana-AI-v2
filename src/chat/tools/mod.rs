@@ -72,8 +72,8 @@ const OFFERED: [(&str, &str); 10] = [
     ),
     (
         "git.diff",
-        "Show the unstaged Git diff, or the staged one when staged is true. Read-only; long \
-         diffs are cut off.",
+        "Show the unstaged Git diff, or the staged one when staged is true. Paths are named from \
+         the top of the repository. Read-only; long diffs are cut off.",
     ),
     (
         "web.search",
