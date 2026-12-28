@@ -6,6 +6,7 @@
 
 pub mod anthropic;
 pub mod gen_options;
+pub mod openai_compat;
 
 mod answer;
 mod failure;

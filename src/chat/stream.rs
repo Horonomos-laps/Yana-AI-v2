@@ -4,6 +4,8 @@ use super::failure::{damaged, refused, transport_failure};
 use anyhow::Result;
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read};
+use ureq::http::Response;
+use ureq::Body;
 
 /// One line. A whole tool call can arrive as a single one.
 const MAX_LINE_BYTES: usize = 1024 * 1024;
@@ -85,6 +87,26 @@ pub(super) fn read_events(
         }
     }
     Ok(End::Closed)
+}
+
+/// A response that is one JSON document.
+pub(super) fn read_document(provider: &str, response: Response<Body>) -> Result<Value> {
+    let mut bytes = Vec::new();
+    response
+        .into_body()
+        .into_reader()
+        .take(MAX_DOCUMENT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| transport_failure(provider, &ureq::Error::from(error)))?;
+    if bytes.len() as u64 > MAX_DOCUMENT_BYTES {
+        return Err(refused("the provider sent more than the allowed amount"));
+    }
+    serde_json::from_slice(&bytes).map_err(|_| {
+        damaged(
+            provider,
+            "the provider sent a document that is not valid JSON",
+        )
+    })
 }
 
 #[cfg(test)]

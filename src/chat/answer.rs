@@ -85,9 +85,13 @@ impl<'a> Answer<'a> {
         Ok(())
     }
 
+    pub(super) fn has_calls(&self) -> bool {
+        !self.seen.is_empty()
+    }
+
     pub(super) fn conclude(self) -> Result<(ChatUsage, StreamOutcome)> {
         let provider = self.provider;
-        let has_calls = !self.seen.is_empty();
+        let has_calls = self.has_calls();
         match self.finish {
             None => return Err(cut_off(provider)),
             Some(Finish::Filtered) => {
