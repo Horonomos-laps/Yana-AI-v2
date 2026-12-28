@@ -1,7 +1,10 @@
-use super::{lease_lock_timeout, LeaseStore, LOCK_KEY};
+//! Revoking one id in every store, and saying exactly where that did not work.
+
+use super::store::{lease_lock_timeout, LOCK_KEY};
+use super::LeaseStore;
+use crate::flock_v1::{self, MissingProtocolMarker};
 use anyhow::{anyhow, bail, Error, Result};
 use std::path::Path;
-use yana_guard::flock_v1::{self, MissingProtocolMarker};
 
 enum Outcome {
     NotHeld,
@@ -10,7 +13,9 @@ enum Outcome {
     Unknown(Error),
 }
 
-pub(super) fn run(root: &Path, id: &str, json: bool) -> Result<()> {
+/// Revokes `id` in the project's store and in both of the person's own, so a project that plants
+/// the same id cannot keep the person's grant alive. Returns the id in a form safe to print.
+pub fn revoke_everywhere(root: &Path, id: &str) -> Result<String> {
     let lock = flock_v1::acquire(LOCK_KEY, root, lease_lock_timeout(5));
     let lock_error = lock.as_ref().err().map(lock_cause);
     let outcomes = [
@@ -23,15 +28,10 @@ pub(super) fn run(root: &Path, id: &str, json: bool) -> Result<()> {
 
     let display_id: String = id.chars().filter(|ch| !ch.is_control()).collect();
     report(outcomes, &display_id)?;
-    if json {
-        println!("{}", serde_json::json!({ "revoked": display_id }));
-    } else {
-        println!("Lease #{display_id} revoked.");
-    }
-    Ok(())
+    Ok(display_id)
 }
 
-fn revoke_store(store: Result<LeaseStore<'_>>, id: &str, lock_error: Option<&str>) -> Outcome {
+fn revoke_store(store: Result<LeaseStore>, id: &str, lock_error: Option<&str>) -> Outcome {
     let store = match store {
         Ok(store) => store,
         Err(error) => return Outcome::Unknown(error),
@@ -47,7 +47,7 @@ fn revoke_store(store: Result<LeaseStore<'_>>, id: &str, lock_error: Option<&str
         } else if held.iter().all(|lease| lease.revoked) {
             Outcome::Revoked
         } else {
-            Outcome::Failed(anyhow!("lease store {}: {cause}", store.file.display()))
+            Outcome::Failed(anyhow!("lease store {}: {cause}", store.file().display()))
         };
     }
     match store.revoke_loaded(leases, id) {
@@ -67,7 +67,7 @@ fn lock_cause(error: &Error) -> String {
     format!("could not acquire lease store lock: {error:#}")
 }
 
-pub(super) fn safe_error(error: Error) -> Error {
+pub fn safe_error(error: Error) -> Error {
     // The apps replace messages containing these strings, even inside an id or a path.
     anyhow!(format!("{error:#}")
         .replace("flock-v1", "file locking")

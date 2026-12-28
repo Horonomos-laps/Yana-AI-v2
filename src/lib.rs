@@ -1,6 +1,7 @@
 //! Yana guard core: command and path guards for AI coding agents.
 
 pub mod audit;
+pub mod capability;
 pub mod ci;
 pub mod design;
 pub mod evidence;

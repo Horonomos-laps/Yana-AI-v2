@@ -1,7 +1,7 @@
 use super::*;
 use std::os::unix::fs::{symlink, PermissionsExt};
 
-fn executable(directory: &Path, name: &str) -> PathBuf {
+pub(super) fn executable(directory: &Path, name: &str) -> PathBuf {
     fs::create_dir_all(directory).unwrap();
     let path = directory.join(name);
     fs::write(&path, "#!/bin/sh\n").unwrap();

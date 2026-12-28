@@ -1,8 +1,8 @@
-use super::{revoke, Lease, LeaseStore};
 use anyhow::{Context, Result};
 use chrono::Utc;
 use clap::Subcommand;
 use std::path::Path;
+use yana_guard::capability::lease::{revoke_everywhere, safe_error, Lease, LeaseStore};
 
 #[derive(Subcommand)]
 pub(crate) enum LeaseAction {
@@ -26,14 +26,22 @@ impl LeaseAction {
         let root = std::env::current_dir().context("cannot resolve project root");
         match self {
             Self::List { json } => list(&root?, json),
-            Self::Revoke { id, json } => root
-                .and_then(|root| revoke::run(&root, &id, json))
-                .map_err(revoke::safe_error),
+            Self::Revoke { id, json } => {
+                let id = root
+                    .and_then(|root| revoke_everywhere(&root, &id))
+                    .map_err(safe_error)?;
+                if json {
+                    println!("{}", serde_json::json!({ "revoked": id }));
+                } else {
+                    println!("Lease #{id} revoked.");
+                }
+                Ok(())
+            }
         }
     }
 }
 
-fn append_leases(leases: &mut Vec<Lease>, store: Result<LeaseStore<'_>>, description: &str) {
+fn append_leases(leases: &mut Vec<Lease>, store: Result<LeaseStore>, description: &str) {
     match store.and_then(|store| store.list()) {
         Ok(entries) => leases.extend(entries),
         Err(error) => eprintln!("[lease] could not read {description}: {error:#}"),
@@ -67,15 +75,7 @@ fn list(root: &Path, json: bool) -> Result<()> {
     }
     let now = Utc::now();
     for lease in &leases {
-        let status = if lease.revoked {
-            "revoked"
-        } else if lease.expires_at <= now {
-            "expired"
-        } else if lease.remaining == Some(0) {
-            "budget exhausted"
-        } else {
-            "active"
-        };
+        let status = lease.status(now);
         println!(
             "#{}  {}  {} → {}  [{status}]",
             lease.id,
