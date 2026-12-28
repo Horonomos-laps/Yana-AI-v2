@@ -7,6 +7,7 @@
 //! Only creating a file and replacing a file are supported. Folders are never created.
 
 mod diff;
+mod protected;
 mod replace;
 mod target;
 
@@ -15,8 +16,10 @@ pub use target::canonical_write_target;
 use super::bounded_read::read_text;
 use super::error::CapabilityError;
 use super::evidence::ToolEvidence;
+use super::swap_point::{reached, At};
 use crate::evidence::signing::sha256_hex;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use target::Target;
 
 /// The most a file may hold, before and after a write.
 pub(super) const MAX_MUTATION_BYTES: usize = 256 * 1024;
@@ -61,8 +64,7 @@ pub struct FileMutationOutcome {
 /// A checked write: where it goes, what is there now, and what a person is shown.
 #[derive(Debug)]
 struct Prepared {
-    root: PathBuf,
-    target: PathBuf,
+    target: Target,
     before: Option<String>,
     diff: FileMutationDiff,
 }
@@ -116,7 +118,7 @@ fn prepare(
             limit: MAX_MUTATION_BYTES as u64,
         });
     }
-    let (root, target) = target::resolve_for_write(root, requested)?;
+    let target = target::resolve_for_write(root, requested)?;
     let before = content_before(&target, requested, kind)?;
     let diff = FileMutationDiff {
         path: requested.to_string(),
@@ -129,7 +131,6 @@ fn prepare(
         unified_diff: diff::line_diff(before.as_deref().unwrap_or(""), new_content),
     };
     Ok(Prepared {
-        root,
         target,
         before,
         diff,
@@ -137,19 +138,18 @@ fn prepare(
 }
 
 fn content_before(
-    target: &Path,
+    target: &Target,
     requested: &str,
     kind: FileMutationKind,
 ) -> Result<Option<String>, CapabilityError> {
     match kind {
-        FileMutationKind::Create if target.symlink_metadata().is_ok() => {
-            Err(CapabilityError::InvalidInput {
-                detail: format!("'{requested}' already exists — use kind=overwrite"),
-            })
-        }
+        FileMutationKind::Create if target.exists() => Err(CapabilityError::InvalidInput {
+            detail: format!("'{requested}' already exists — use kind=overwrite"),
+        }),
         FileMutationKind::Create => Ok(None),
         FileMutationKind::Overwrite => {
-            read_text(target, requested, MAX_MUTATION_BYTES as u64).map(Some)
+            let opened = target.folder.open_file(&target.name);
+            read_text(opened, requested, MAX_MUTATION_BYTES as u64).map(Some)
         }
     }
 }
@@ -161,13 +161,18 @@ impl Prepared {
         session_id: Option<String>,
     ) -> Result<FileMutationOutcome, CapabilityError> {
         let requested = self.diff.path.as_str();
+        reached(At::WriteChecked);
         let backup_path = match &self.before {
-            Some(before) => Some(replace::write_backup(&self.root, &self.target, before)?),
+            Some(before) => Some(replace::write_backup(&self.target, before)?),
             None => None,
         };
         replace::replace_file(&self.target, self.before.as_deref(), new_content, requested)?;
         // Hash what is on disk: a write that reported no error is not proof of what landed.
-        let evidence = ToolEvidence::for_file(&self.target, session_id)?;
+        let written = self.target.folder.open_file(&self.target.name);
+        let written = written.map_err(|error| CapabilityError::Io {
+            detail: format!("verify '{requested}' after write: {error}"),
+        })?;
+        let evidence = ToolEvidence::for_open_file(written, &self.target.path, session_id)?;
         if evidence.sha256.as_deref() != Some(self.diff.after_sha256.as_str()) {
             return Err(CapabilityError::Io {
                 detail: format!(
@@ -184,6 +189,10 @@ impl Prepared {
 }
 
 #[cfg(test)]
+mod alias_tests;
+#[cfg(test)]
 mod protected_tests;
+#[cfg(all(test, unix))]
+mod swap_tests;
 #[cfg(test)]
 mod tests;

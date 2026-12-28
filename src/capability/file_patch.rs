@@ -4,14 +4,13 @@
 //! governed write, so path checks, diff, backup, replacement and verification are those of
 //! `file.write`. Nothing here writes a file itself.
 
-use super::bounded_read::read_text;
 use super::error::CapabilityError;
 use super::file_mutation::{
     apply_edit_of, propose_file_write, FileMutationDiff, FileMutationKind, FileMutationOutcome,
     MAX_MUTATION_BYTES,
 };
 use super::patch::{apply_edits, EditReport, FileEdit};
-use super::repo::resolve_existing;
+use super::repo::Project;
 use serde::Deserialize;
 use std::path::Path;
 
@@ -73,8 +72,7 @@ struct Patched {
 }
 
 fn patched(root: &Path, requested: &str, edits: &[FileEdit]) -> Result<Patched, CapabilityError> {
-    let path = resolve_existing(root, requested)?;
-    let current = read_text(&path, requested, MAX_MUTATION_BYTES as u64)?;
+    let current = Project::open(root)?.read(requested, MAX_MUTATION_BYTES as u64)?;
     let (content, reports) = apply_edits(&current, edits)?;
     Ok(Patched {
         current,

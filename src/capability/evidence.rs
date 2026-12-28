@@ -43,10 +43,18 @@ impl ToolEvidence {
         let canonical = path
             .canonicalize()
             .map_err(|error| io_error("canonicalize", path, error))?;
-        let mut file =
-            open_regular(&canonical).map_err(|error| io_error("open", &canonical, error))?;
+        let file = open_regular(&canonical).map_err(|error| io_error("open", &canonical, error))?;
+        Self::for_open_file(file, &canonical, session_id)
+    }
+
+    /// The same for a file that is already open; `canonical` is only the name to report.
+    pub(super) fn for_open_file(
+        mut file: File,
+        canonical: &Path,
+        session_id: Option<String>,
+    ) -> Result<Self, CapabilityError> {
         let (byte_count, sha256) =
-            hash(&mut file).map_err(|error| io_error("read", &canonical, error))?;
+            hash(&mut file).map_err(|error| io_error("read", canonical, error))?;
         let modified = file.metadata().and_then(|metadata| metadata.modified());
         Ok(Self {
             canonical_path: Some(canonical.to_string_lossy().into_owned()),

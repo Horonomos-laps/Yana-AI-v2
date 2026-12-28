@@ -1,6 +1,7 @@
 //! Build the Git directory the observer sees. Checkout-supplied config is never loaded.
 
 use super::super::{
+    bounded_read::{open_regular, read_text},
     command::AGENT_CHILD_ENV,
     command_execution::run_prepared,
     command_isolation::{Policy, Scratch},
@@ -117,8 +118,8 @@ fn populate(root: &Path, shadow: &Path) -> io::Result<()> {
     }
     // Git accepts HEAD as a file or a relative link directly naming a ref.
     expect_kind(&git.join("HEAD"), false, false)?;
-    let head = super::super::bounded_read::read_text(&git.join("HEAD"), "Git HEAD", 4096)
-        .map_err(io::Error::other)?;
+    let head =
+        read_text(open_regular(&git.join("HEAD")), "Git HEAD", 4096).map_err(io::Error::other)?;
     fs::write(shadow.join("HEAD"), head)?;
     for name in ["index", "packed-refs", "shallow"] {
         link_file(&git, shadow, name, true)?;

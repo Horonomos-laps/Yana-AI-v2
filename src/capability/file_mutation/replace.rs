@@ -1,12 +1,19 @@
-//! Keeping the old content, and putting the new content in place whole.
+//! Keeping the old content, and putting the new content in place whole. Every step is relative
+//! to a folder that was opened when the write was checked.
 
+use super::target::Target;
+use super::MAX_MUTATION_BYTES;
+use crate::capability::bounded_read::read_text;
+use crate::capability::dir_handle::Dir;
 use crate::capability::error::CapabilityError;
-use std::fs::{self, OpenOptions};
-use std::io::{self, ErrorKind, Write};
+use crate::capability::swap_point::{reached, At};
+use std::ffi::OsStr;
+use std::fs::File;
+use std::io::{self, Write};
 use std::path::Path;
 
-/// Used by nothing else, so a clean-up rule can name it safely.
-const BACKUP_DIR: &str = ".yana-ai/file-mutation-backups";
+/// Used by nothing else, so a clean-up rule can name it safely. No agent write may reach it.
+pub(super) const BACKUP_DIR: &str = ".yana-ai/file-mutation-backups";
 /// File systems limit a name to 255 bytes; this leaves room for the time stamp.
 const MAX_BACKUP_STEM: usize = 150;
 
@@ -18,25 +25,26 @@ pub(super) fn changed_meanwhile(requested: &str) -> CapabilityError {
 
 /// Saves `before` and returns where, relative to the project. Only the owner can read it: the
 /// original may have been private.
-pub(super) fn write_backup(
-    root: &Path,
-    target: &Path,
-    before: &str,
-) -> Result<String, CapabilityError> {
-    let failed = |detail: String| CapabilityError::Io {
-        detail: format!("back up before write: {detail}"),
+pub(super) fn write_backup(target: &Target, before: &str) -> Result<String, CapabilityError> {
+    let failed = |error: io::Error| CapabilityError::Io {
+        detail: format!("back up before write, in {BACKUP_DIR}: {error}"),
     };
-    let directory = root.join(BACKUP_DIR);
-    fs::create_dir_all(&directory).map_err(|error| failed(error.to_string()))?;
-    let inside = directory
-        .canonicalize()
-        .is_ok_and(|real| real.starts_with(root));
-    if !inside {
-        return Err(failed(format!("{BACKUP_DIR} leads out of the project")));
-    }
-    let name = backup_name(target.strip_prefix(root).unwrap_or(target));
-    write_new(&directory.join(&name), before, 0o600).map_err(|error| failed(error.to_string()))?;
+    let folder = open_backup_folder(&target.root).map_err(failed)?;
+    reached(At::BackupFolderOpen);
+    let name = backup_name(&target.relative);
+    folder
+        .create_new(OsStr::new(&name), 0o600)
+        .and_then(|file| write_all(file, before))
+        .map_err(failed)?;
     Ok(format!("{BACKUP_DIR}/{name}"))
+}
+
+fn open_backup_folder(root: &Dir) -> io::Result<Dir> {
+    let mut folder = root.try_clone()?;
+    for name in BACKUP_DIR.split('/') {
+        folder = folder.create_subdir(OsStr::new(name))?;
+    }
+    Ok(folder)
 }
 
 fn backup_name(relative: &Path) -> String {
@@ -51,11 +59,11 @@ fn backup_name(relative: &Path) -> String {
     format!("{}.{stamp}.bak", &stem[start..])
 }
 
-/// Replaces `target` in one step, so a crash leaves the old file or the new one. `before` is what
-/// the file held when the write was checked (`None`: it did not exist); if that is no longer true
-/// nothing is replaced. The file keeps its permissions.
+/// Replaces the file in one step, so a crash leaves the old one or the new one. `before` is what
+/// it held when the write was checked (`None`: it did not exist); if that is no longer true, or
+/// the folder is no longer where it was, nothing is replaced. The file keeps its permissions.
 pub(super) fn replace_file(
-    target: &Path,
+    target: &Target,
     before: Option<&str>,
     content: &str,
     requested: &str,
@@ -64,82 +72,89 @@ pub(super) fn replace_file(
         detail: format!("replace '{requested}': {error}"),
     };
     // Not guessable and never an existing file, so a planted link cannot redirect the write.
-    let temporary = target.with_file_name(format!(".yana-mutation-{}.tmp", uuid::Uuid::new_v4()));
-    let result = write_temporary(&temporary, target, before.is_some(), content)
+    let temporary = format!(".yana-mutation-{}.tmp", uuid::Uuid::new_v4());
+    let temporary = OsStr::new(&temporary);
+    let result = write_temporary(target, temporary, before.is_some(), content)
         .map_err(failed)
         .and_then(|()| {
-            if !still_holds(target, before) {
+            reached(At::BeforeReplace);
+            if !target.is_in_place() || !still_holds(target, before) {
                 return Err(changed_meanwhile(requested));
             }
-            fs::rename(&temporary, target).map_err(failed)
+            target
+                .folder
+                .rename(temporary, &target.name)
+                .map_err(failed)
         });
     if result.is_err() {
-        let _ = fs::remove_file(&temporary);
+        // Fails when the temporary file was never made; the error to report is the first one.
+        let _ = target.folder.remove_file(temporary);
     }
     result
 }
 
 /// Private until it is complete when it replaces a file that may be private.
 fn write_temporary(
-    temporary: &Path,
-    target: &Path,
+    target: &Target,
+    temporary: &OsStr,
     replaces: bool,
     content: &str,
 ) -> io::Result<()> {
     if !replaces {
-        return write_new(temporary, content, 0o666);
+        return write_all(target.folder.create_new(temporary, 0o666)?, content);
     }
-    let permissions = fs::metadata(target)?.permissions();
-    write_new(temporary, content, 0o600)?;
-    fs::set_permissions(temporary, permissions)
+    let permissions = target
+        .folder
+        .open_file(&target.name)?
+        .metadata()?
+        .permissions();
+    let file = target.folder.create_new(temporary, 0o600)?;
+    file.set_permissions(permissions)?;
+    write_all(file, content)
 }
 
-fn still_holds(target: &Path, before: Option<&str>) -> bool {
-    match (fs::symlink_metadata(target), before) {
-        (Ok(metadata), Some(before)) => {
-            metadata.is_file() && fs::read(target).is_ok_and(|now| now == before.as_bytes())
-        }
-        (Err(error), None) => error.kind() == ErrorKind::NotFound,
+fn still_holds(target: &Target, before: Option<&str>) -> bool {
+    let now = read_text(
+        target.folder.open_file(&target.name),
+        "",
+        MAX_MUTATION_BYTES as u64,
+    );
+    match (now, before) {
+        (Ok(now), Some(before)) => now == before,
+        (Err(CapabilityError::NotFound { .. }), None) => true,
         _ => false,
     }
 }
 
-/// `mode` applies on Unix only, and the process's umask still narrows it.
-#[cfg_attr(not(unix), allow(unused_variables))]
-fn write_new(path: &Path, content: &str, mode: u32) -> io::Result<()> {
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(mode);
-    }
-    let mut file = options.open(path)?;
+fn write_all(mut file: File, content: &str) -> io::Result<()> {
     file.write_all(content.as_bytes())?;
     file.sync_all()
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::target::resolve_for_write;
     use super::*;
+    use std::fs;
 
     #[test]
     fn nothing_is_replaced_when_the_file_is_not_what_was_checked() {
         let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("a.txt");
-        fs::write(&target, "someone else's edit").unwrap();
+        fs::write(dir.path().join("a.txt"), "someone else's edit").unwrap();
+        let target = resolve_for_write(dir.path(), "a.txt").unwrap();
         for before in [Some("what was shown"), None] {
             let error = replace_file(&target, before, "new", "a.txt").unwrap_err();
             assert!(error.to_string().contains("changed while"), "{error}");
         }
-        assert_eq!(fs::read_to_string(&target).unwrap(), "someone else's edit");
+        let now = fs::read_to_string(dir.path().join("a.txt")).unwrap();
+        assert_eq!(now, "someone else's edit");
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1, "no leftovers");
     }
 
     #[test]
     fn a_file_that_vanished_is_not_brought_back() {
         let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("a.txt");
+        let target = resolve_for_write(dir.path(), "a.txt").unwrap();
         assert!(replace_file(&target, Some("old"), "new", "a.txt").is_err());
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     }

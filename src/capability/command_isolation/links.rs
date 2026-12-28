@@ -1,7 +1,7 @@
 //! Existing objects and names that protected entries resolve through.
 
 use super::names::{self, GIT_SETTINGS};
-use crate::capability::bounded_read::read_text;
+use crate::capability::bounded_read::{open_regular, read_text};
 use anyhow::{bail, Context, Result};
 use std::collections::HashSet;
 use std::fs::{self, Metadata};
@@ -229,7 +229,8 @@ fn common_path(directory: &Path, found: &mut Protected) -> Result<()> {
 }
 
 fn pointer(file: &Path, prefix: &str) -> Result<PathBuf> {
-    let text = read_text(file, &file.display().to_string(), MAX_POINTER_BYTES)?;
+    let name = file.display().to_string();
+    let text = read_text(open_regular(file), &name, MAX_POINTER_BYTES)?;
     let target = text
         .trim_end_matches(['\n', '\r'])
         .strip_prefix(prefix)

@@ -3,6 +3,7 @@
 //! logically `capability::repo::tests`).
 
 use super::*;
+use std::fs;
 
 fn tmp_repo(tag: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!("yana-capability-{tag}-{}", uuid::Uuid::new_v4()));
@@ -187,4 +188,62 @@ fn search_and_tree_do_not_follow_links_out_of_the_project() {
     assert!(!search_code(&root, ".", "needle").unwrap().contains("s.txt"));
     assert!(!repo_tree(&root, ".", 5).unwrap().contains("s.txt"));
     assert!(search_code(&root, "link", "needle").is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_that_stays_in_the_project_can_be_read_through() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("docs")).unwrap();
+    fs::write(dir.path().join("docs/a.txt"), "needle").unwrap();
+    std::os::unix::fs::symlink("docs", dir.path().join("alias")).unwrap();
+    std::os::unix::fs::symlink("docs/a.txt", dir.path().join("b.txt")).unwrap();
+    for path in ["alias/a.txt", "b.txt"] {
+        assert_eq!(
+            read_file_observation(dir.path(), path).unwrap().content,
+            "needle"
+        );
+    }
+    assert!(search_code(dir.path(), "alias", "needle")
+        .unwrap()
+        .contains("a.txt"));
+    assert!(search_code(dir.path(), "b.txt", "needle")
+        .unwrap()
+        .contains("a.txt"));
+}
+
+/// Between the check and the read, a folder becomes a link to one outside the project.
+#[cfg(unix)]
+#[test]
+fn reading_does_not_follow_a_folder_swapped_after_the_check() {
+    use crate::capability::swap_point::run_at;
+    type Read = fn(&Path) -> Result<String, CapabilityError>;
+    let read: [Read; 4] = [
+        |root| read_file(root, "docs/a.txt"),
+        |root| search_code(root, "docs", "private"),
+        |root| search_code(root, "docs/a.txt", "private"),
+        |root| repo_tree(root, "docs", 2),
+    ];
+    for read in read {
+        let outer = tempfile::tempdir().unwrap();
+        let (root, outside) = (outer.path().join("repo"), outer.path().join("outside"));
+        fs::create_dir_all(root.join("docs")).unwrap();
+        fs::create_dir(&outside).unwrap();
+        fs::write(root.join("docs/a.txt"), "public").unwrap();
+        fs::write(outside.join("a.txt"), "private words").unwrap();
+        fs::write(outside.join("only-outside"), "").unwrap();
+        let folder = root.join("docs");
+        run_at(At::ReadResolved, move || {
+            fs::rename(&folder, folder.with_extension("moved")).unwrap();
+            std::os::unix::fs::symlink(outside, &folder).unwrap();
+        });
+        let result = read(&root);
+        assert!(root.join("docs").is_symlink(), "the hook ran");
+        if let Ok(text) = result {
+            assert!(
+                !text.contains("private words") && !text.contains("only-outside"),
+                "{text}"
+            );
+        }
+    }
 }

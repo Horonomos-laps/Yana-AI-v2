@@ -7,6 +7,10 @@ use std::path::Path;
 
 /// Opening a FIFO must not block, and a device has no meaningful content.
 pub(super) fn open_regular(path: &Path) -> io::Result<File> {
+    // Windows cannot open a directory as a file and reports that as a permission problem.
+    if path.is_dir() {
+        return Err(not_regular());
+    }
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -16,18 +20,20 @@ pub(super) fn open_regular(path: &Path) -> io::Result<File> {
     }
     let file = options.open(path)?;
     if !file.metadata()?.is_file() {
-        return Err(io::Error::new(
-            ErrorKind::InvalidInput,
-            "not a regular file",
-        ));
+        return Err(not_regular());
     }
     Ok(file)
 }
 
-/// The whole text of `path`, at most `limit` bytes even if the file grows while it is read.
+fn not_regular() -> io::Error {
+    io::Error::new(ErrorKind::InvalidInput, "not a regular file")
+}
+
+/// The whole text of a file that was just opened, at most `limit` bytes even if the file grows
+/// while it is read.
 /// `requested` is the name used in errors.
 pub(super) fn read_text(
-    path: &Path,
+    opened: io::Result<File>,
     requested: &str,
     limit: u64,
 ) -> Result<String, CapabilityError> {
@@ -42,11 +48,7 @@ pub(super) fn read_text(
             detail: format!("read '{requested}': {error}"),
         },
     };
-    // Windows cannot open a directory as a file and reports that as a permission problem.
-    if path.is_dir() {
-        return Err(io_error(ErrorKind::InvalidInput.into()));
-    }
-    let file = open_regular(path).map_err(io_error)?;
+    let file = opened.map_err(io_error)?;
     let size = file.metadata().map_err(io_error)?.len();
     let mut bytes = Vec::new();
     if size <= limit {
@@ -76,9 +78,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a");
         fs::write(&path, "12345").unwrap();
-        assert_eq!(read_text(&path, "a", 5).unwrap(), "12345");
+        assert_eq!(read_text(open_regular(&path), "a", 5).unwrap(), "12345");
         assert_eq!(
-            read_text(&path, "a", 4),
+            read_text(open_regular(&path), "a", 4),
             Err(CapabilityError::TooLarge { bytes: 5, limit: 4 })
         );
     }
@@ -87,7 +89,8 @@ mod tests {
     fn missing_binary_and_directory_are_told_apart() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("bin"), [0xff, 0xfe]).unwrap();
-        let read = |name: &str| read_text(&dir.path().join(name), name, 10).unwrap_err();
+        let read =
+            |name: &str| read_text(open_regular(&dir.path().join(name)), name, 10).unwrap_err();
         assert!(matches!(read("nope"), CapabilityError::NotFound { .. }));
         assert!(matches!(read("bin"), CapabilityError::InvalidUtf8 { .. }));
         assert!(matches!(read(""), CapabilityError::NotAFile { .. }));
@@ -102,7 +105,7 @@ mod tests {
         let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
         assert!(matches!(
-            read_text(&path, "pipe", 10),
+            read_text(open_regular(&path), "pipe", 10),
             Err(CapabilityError::NotAFile { .. })
         ));
     }
