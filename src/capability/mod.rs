@@ -9,6 +9,7 @@ pub mod command;
 pub mod config_trust;
 pub mod config_write;
 mod dir_handle;
+pub mod egress;
 mod envelope;
 pub mod error;
 pub mod evidence;
