@@ -8,15 +8,18 @@ pub mod anthropic;
 pub mod approval_preview;
 pub mod gemini;
 pub mod gen_options;
+pub mod history;
 pub mod input;
 pub mod ollama_native;
 pub mod openai_compat;
+pub mod settings;
 pub mod tools;
 pub mod visible;
 
 mod answer;
 mod failure;
 mod http;
+mod store;
 mod stream;
 
 use crate::model::catalog::find_provider;
