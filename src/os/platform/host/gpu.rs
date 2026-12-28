@@ -4,14 +4,14 @@ use super::capabilities::Support;
 use super::profile::{AcceleratorInfo, AcceleratorKind, MemoryModelKind};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub(super) struct GpuSnapshot {
-    pub(super) name: String,
-    pub(super) vendor: Option<String>,
-    pub(super) utilization_percent: Option<f64>,
-    pub(super) memory_total_bytes: Option<u64>,
-    pub(super) memory_used_bytes: Option<u64>,
-    pub(super) source: String,
-    pub(super) status: String,
+pub(in crate::os) struct GpuSnapshot {
+    pub(in crate::os) name: String,
+    pub(in crate::os) vendor: Option<String>,
+    pub(in crate::os) utilization_percent: Option<f64>,
+    pub(in crate::os) memory_total_bytes: Option<u64>,
+    pub(in crate::os) memory_used_bytes: Option<u64>,
+    pub(in crate::os) source: String,
+    pub(in crate::os) status: String,
 }
 
 impl From<GpuSnapshot> for AcceleratorInfo {
