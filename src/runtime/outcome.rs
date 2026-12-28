@@ -5,6 +5,8 @@ use crate::model::tool::{ToolCall, ToolResultRecord};
 pub enum TurnOutcome {
     Completed {
         message: String,
+        /// The message ends where the limit on its length was reached: say so to the person.
+        cut_off: bool,
         usage: ChatUsage,
         tool_results: Vec<ToolResultRecord>,
         continuation_messages: Vec<ChatMessage>,

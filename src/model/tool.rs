@@ -24,6 +24,8 @@ pub struct ToolCall {
 #[derive(Debug, Clone)]
 pub enum StreamOutcome {
     Text,
+    /// Text that ends where the limit on the answer's length was reached.
+    CutOffText,
     ToolCalls(Vec<ToolCall>),
 }
 

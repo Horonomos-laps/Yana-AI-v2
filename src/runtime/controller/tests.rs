@@ -14,6 +14,7 @@ enum Mode {
     OneTool,
     RepeatTool,
     Reply,
+    LongReply,
     IgnoreCallbackError,
 }
 
@@ -67,7 +68,11 @@ impl ChatProvider for Provider {
             _ => {
                 on_chunk("partial")?;
                 on_chunk(" complete")?;
-                Ok((usage, StreamOutcome::Text))
+                let outcome = match self.mode {
+                    Mode::LongReply => StreamOutcome::CutOffText,
+                    _ => StreamOutcome::Text,
+                };
+                Ok((usage, outcome))
             }
         }
     }

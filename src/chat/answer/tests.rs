@@ -11,7 +11,7 @@ fn answer(finish: Option<Finish>, pieces: &[(u32, &str, &str, &str)]) -> Result<
     answer.finish = finish;
     match answer.conclude()?.1 {
         StreamOutcome::ToolCalls(calls) => Ok(calls),
-        StreamOutcome::Text => Ok(Vec::new()),
+        StreamOutcome::Text | StreamOutcome::CutOffText => Ok(Vec::new()),
     }
 }
 
@@ -69,7 +69,17 @@ fn half_a_call_is_an_error() {
 fn a_call_in_an_answer_that_ran_out_of_length_is_an_error_even_when_it_looks_whole() {
     let error = answer(Some(Finish::Length), &[WHOLE]).unwrap_err();
     assert!(error.to_string().contains("length limit"), "{error}");
-    assert!(answer(Some(Finish::Length), &[]).unwrap().is_empty());
+}
+
+#[test]
+fn a_text_that_ran_out_of_length_says_so() {
+    let ends = |finish| {
+        let mut answer = Answer::new("stand-in", false);
+        answer.finish = Some(finish);
+        answer.conclude().unwrap().1
+    };
+    assert!(matches!(ends(Finish::Length), StreamOutcome::CutOffText));
+    assert!(matches!(ends(Finish::Normal), StreamOutcome::Text));
 }
 
 #[test]

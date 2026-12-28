@@ -108,6 +108,7 @@ impl<'a> Answer<'a> {
                     "the provider announced a tool call but sent none",
                 ));
             }
+            Some(Finish::Length) => return Ok((self.usage, StreamOutcome::CutOffText)),
             Some(_) if !has_calls => return Ok((self.usage, StreamOutcome::Text)),
             Some(_) => {}
         }

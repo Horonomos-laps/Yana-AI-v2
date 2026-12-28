@@ -16,6 +16,10 @@ mod host;
 mod key_store;
 #[path = "yana-rt/lease.rs"]
 mod lease;
+#[path = "yana-rt/level.rs"]
+mod level;
+#[path = "yana-rt/person.rs"]
+mod person;
 #[path = "yana-rt/presence.rs"]
 mod presence;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -62,6 +66,11 @@ enum Action {
     Halt {
         #[command(subcommand)]
         action: halt::HaltAction,
+    },
+    /// How much Yana may do in this project without asking.
+    Level {
+        #[command(subcommand)]
+        action: level::LevelAction,
     },
     /// Read and verify the signed records of what was allowed and what ran.
     Authority {
@@ -130,6 +139,8 @@ fn parse_cli() -> Cli {
             eprintln!("       yana-rt lease revoke <id> [--json]");
             eprintln!("       yana-rt halt {{status|off}}");
             eprintln!("       yana-rt halt on --reason <text>");
+            eprintln!("       yana-rt level get [--json]");
+            eprintln!("       yana-rt level set <1-5> [--json]");
             eprintln!("       yana-rt authority {{receipts|executions}} [--last <n>] [--json]");
             eprintln!("       yana-rt authority verify [--public-key <file>] [--strict] [--json]");
             std::process::exit(2);
@@ -148,6 +159,7 @@ fn main() -> ExitCode {
         Action::Trust { action } => ("trust", action.run().map(|()| ExitCode::SUCCESS)),
         Action::Lease { action } => ("lease", action.run().map(|()| ExitCode::SUCCESS)),
         Action::Halt { action } => ("halt", action.run().map(|()| ExitCode::SUCCESS)),
+        Action::Level { action } => ("level", action.run().map(|()| ExitCode::SUCCESS)),
         Action::Authority { action } => ("authority", Ok(action.run())),
     };
     match result {

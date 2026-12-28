@@ -214,3 +214,15 @@ fn a_failed_shadow_write_is_reported_to_the_caller() {
     assert!(matches!(outcome, TurnOutcome::AwaitingApproval { .. }));
     assert!(events.iter().any(|event| matches!(event, RuntimeEvent::Diagnostic { message } if message.contains("could not record the shadow level"))));
 }
+
+#[test]
+fn an_answer_that_ran_out_of_length_is_reported_as_such() {
+    for (mode, expected) in [(Mode::Reply, false), (Mode::LongReply, true)] {
+        let outcome = Fixture::new(mode, allow()).run().unwrap();
+        assert!(
+            matches!(&outcome, TurnOutcome::Completed { cut_off, message, .. }
+                if *cut_off == expected && message == "partial complete"),
+            "{outcome:?}"
+        );
+    }
+}

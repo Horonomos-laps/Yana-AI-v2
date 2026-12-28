@@ -98,13 +98,15 @@ impl TurnEngine {
                 ProviderRound::Cancelled(partial) => return Ok(cancelled(partial, emit)),
             };
             add_usage(&mut total, usage);
+            let cut_off = matches!(outcome, StreamOutcome::CutOffText);
             match outcome {
-                StreamOutcome::Text => {
+                StreamOutcome::Text | StreamOutcome::CutOffText => {
                     emit(RuntimeEvent::TurnCompleted {
                         tool_rounds: rounds,
                     });
                     return Ok(TurnOutcome::Completed {
                         message: reply,
+                        cut_off,
                         usage: total,
                         tool_results: results,
                         continuation_messages: request.messages,
