@@ -131,11 +131,21 @@ impl Connection {
         provider: &str,
         sent: Result<Response<Body>, ureq::Error>,
     ) -> Result<Response<Body>> {
-        let mut response = sent.map_err(|error| transport_failure(provider, &error))?;
+        let mut response = sent.map_err(|error| self.unanswered(provider, &error))?;
         if response.status().is_success() {
             return Ok(response);
         }
         Err(http_failure(provider, &mut response))
+    }
+
+    /// For a server on this machine, no answer usually means that nobody started it.
+    fn unanswered(&self, provider: &str, error: &ureq::Error) -> anyhow::Error {
+        let failure = transport_failure(provider, error);
+        let refused = matches!(error, ureq::Error::Io(_) | ureq::Error::ConnectionFailed);
+        if self.reach == Reach::Local && refused {
+            return failure.context(format!("is the {provider} server running?"));
+        }
+        failure
     }
 
     /// Checked for every request, not only when the address was entered.

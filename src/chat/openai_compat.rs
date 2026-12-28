@@ -10,9 +10,8 @@ use super::http::{secret, Connection, Header, Reach};
 use super::stream::{read_document, read_events, Flow};
 use crate::model::catalog::find_provider;
 use crate::model::provider::{ChatMessage, ChatProvider, ChatUsage, ModelInfo, RuntimeKind};
-use crate::model::provider_error::{ProviderError, ProviderErrorKind};
 use crate::model::tool::{StreamOutcome, ToolSpec};
-use anyhow::{bail, Error, Result};
+use anyhow::{bail, Result};
 use serde_json::Value;
 
 /// Longer ids, or ids with characters that do not print, are left out of a list of models.
@@ -73,17 +72,6 @@ impl OpenAiCompatProvider {
         self.connection.reach() == Reach::Local
     }
 
-    /// For a server on this machine, no answer usually means that nobody started it.
-    fn explain(&self, error: Error) -> Error {
-        let unreachable = error.downcast_ref::<ProviderError>().is_some_and(|error| {
-            error.status.is_none() && error.kind == ProviderErrorKind::Network
-        });
-        if self.is_local() && unreachable {
-            return error.context(format!("is the {} server running?", self.name));
-        }
-        error
-    }
-
     fn models_url(&self) -> String {
         let url = self.connection.url().trim_end_matches('/');
         let base = url.strip_suffix("/chat/completions").unwrap_or(url);
@@ -122,8 +110,7 @@ impl ChatProvider for OpenAiCompatProvider {
         let response = self
             .connection
             .at(self.models_url())
-            .get(&self.name, &self.headers(api_key)?)
-            .map_err(|error| self.explain(error))?;
+            .get(&self.name, &self.headers(api_key)?)?;
         let mut models = model_ids(&read_document(&self.name, response)?);
         if models.is_empty() {
             bail!("{} returned no models", self.name);
@@ -143,10 +130,7 @@ impl ChatProvider for OpenAiCompatProvider {
     ) -> Result<(ChatUsage, StreamOutcome)> {
         let headers = self.headers(api_key)?;
         let body = request::build(model, system, messages, tools);
-        let response = self
-            .connection
-            .post(&self.name, &headers, &body)
-            .map_err(|error| self.explain(error))?;
+        let response = self.connection.post(&self.name, &headers, &body)?;
         let mut reply = reply::Reply::new(Answer::new(&self.name, !tools.is_empty()));
         let end = read_events(&self.name, response.into_body().into_reader(), |event| {
             reply.take(&self.name, event, on_chunk)?;

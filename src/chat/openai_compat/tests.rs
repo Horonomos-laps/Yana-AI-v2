@@ -6,6 +6,7 @@ use crate::chat::testing::{
 };
 use crate::model::catalog::PROVIDERS;
 use crate::model::provider::Role;
+use crate::model::provider_error::ProviderErrorKind;
 use std::time::Duration;
 
 /// `custom`, as a person would enter it, but with limits a test can wait for.

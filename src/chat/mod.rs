@@ -7,13 +7,12 @@
 pub mod anthropic;
 pub mod gemini;
 pub mod gen_options;
+pub mod ollama_native;
 pub mod openai_compat;
 
 mod answer;
 mod failure;
-#[allow(dead_code)] // The next commits use the rest.
 mod http;
-#[allow(dead_code)] // The next commits use the rest.
 mod stream;
 
 #[cfg(test)]

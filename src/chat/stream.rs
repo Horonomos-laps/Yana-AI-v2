@@ -33,15 +33,16 @@ pub(super) enum End {
 pub(super) struct Lines<'a, R: Read> {
     provider: &'a str,
     reader: BufReader<R>,
-    total: usize,
+    left: usize,
 }
 
 impl<'a, R: Read> Lines<'a, R> {
-    pub(super) fn new(provider: &'a str, reader: R) -> Self {
+    /// `limit` is for all lines together.
+    pub(super) fn new(provider: &'a str, reader: R, limit: usize) -> Self {
         Self {
             provider,
             reader: BufReader::new(reader),
-            total: 0,
+            left: limit,
         }
     }
 
@@ -54,10 +55,10 @@ impl<'a, R: Read> Lines<'a, R> {
         if read == 0 {
             return Ok(None);
         }
-        self.total += read;
-        if read > MAX_LINE_BYTES || self.total > MAX_STREAM_BYTES {
+        if read > MAX_LINE_BYTES || read > self.left {
             return Err(refused("the provider sent more than the allowed amount"));
         }
+        self.left -= read;
         String::from_utf8(line)
             .map(Some)
             .map_err(|_| damaged(self.provider, "the provider sent text that is not UTF-8"))
@@ -71,7 +72,7 @@ pub(super) fn read_events(
     reader: impl Read,
     mut on_event: impl FnMut(&Value) -> Result<Flow>,
 ) -> Result<End> {
-    let mut lines = Lines::new(provider, reader);
+    let mut lines = Lines::new(provider, reader, MAX_STREAM_BYTES);
     while let Some(line) = lines.next()? {
         let payload = line.strip_prefix("data:").unwrap_or("").trim();
         if payload.is_empty() {
