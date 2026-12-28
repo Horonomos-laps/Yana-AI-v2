@@ -52,6 +52,7 @@ fn rejects_writing_core_lock_json() {
         "core-lock.json",
         "Core-Lock.JSON",
         "core/config/CORE-LOCK.json",
+        "core-loc\u{212A}.json",
     ] {
         let result = propose_config_write(
             &root,

@@ -8,6 +8,7 @@ mod bounded_read;
 pub mod command;
 pub mod config_trust;
 pub mod config_write;
+mod dir_handle;
 mod envelope;
 pub mod error;
 pub mod evidence;
@@ -17,6 +18,7 @@ pub mod lease;
 pub mod patch;
 pub mod program_path;
 pub mod repo;
+mod swap_point;
 pub mod untrusted;
 
 pub use error::CapabilityError;

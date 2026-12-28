@@ -3,10 +3,14 @@
 //! Every path is resolved first, links included, and refused when it leads out of the project.
 
 use super::bounded_read::read_text;
+use super::dir_handle::Dir;
 use super::envelope::encode;
 use super::error::CapabilityError;
+use super::swap_point::{reached, At};
 use serde::Serialize;
-use std::fs;
+use std::ffi::{OsStr, OsString};
+use std::fs::File;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
 const MAX_TREE_ENTRIES: usize = 500;
@@ -24,25 +28,59 @@ pub(super) fn canonical_root(root: &Path) -> Result<PathBuf, CapabilityError> {
     })
 }
 
-/// The real path of something that exists inside `root`.
-pub fn resolve_existing(root: &Path, requested: &str) -> Result<PathBuf, CapabilityError> {
-    resolve_in(&canonical_root(root)?, requested)
+/// An open project folder. Paths are resolved first, which allows links that stay inside, and
+/// then opened step by step without following any: a folder swapped for a link in between is an
+/// error, not a way out.
+pub(super) struct Project {
+    path: PathBuf,
+    dir: Dir,
 }
 
-fn resolve_in(canonical_root: &Path, requested: &str) -> Result<PathBuf, CapabilityError> {
-    let path =
-        canonical_root
-            .join(requested)
-            .canonicalize()
-            .map_err(|_| CapabilityError::NotFound {
+impl Project {
+    pub fn open(root: &Path) -> Result<Self, CapabilityError> {
+        let path = canonical_root(root)?;
+        let dir = Dir::open(&path).map_err(io_error)?;
+        Ok(Self { path, dir })
+    }
+
+    /// Where `requested` really is, relative to the project.
+    fn resolve(&self, requested: &str) -> Result<PathBuf, CapabilityError> {
+        let path =
+            self.path
+                .join(requested)
+                .canonicalize()
+                .map_err(|_| CapabilityError::NotFound {
+                    requested: requested.to_string(),
+                })?;
+        let relative = path
+            .strip_prefix(&self.path)
+            .map(Path::to_path_buf)
+            .map_err(|_| CapabilityError::PathEscape {
                 requested: requested.to_string(),
             })?;
-    if !path.starts_with(canonical_root) {
-        return Err(CapabilityError::PathEscape {
-            requested: requested.to_string(),
-        });
+        reached(At::ReadResolved);
+        Ok(relative)
     }
-    Ok(path)
+
+    fn open_file(&self, relative: &Path) -> io::Result<File> {
+        match (relative.parent(), relative.file_name()) {
+            (Some(folder), Some(name)) => self.dir.descend(folder)?.open_file(name),
+            _ => Err(ErrorKind::InvalidInput.into()),
+        }
+    }
+
+    /// The text of one file, at most `limit` bytes.
+    pub fn read(&self, requested: &str, limit: u64) -> Result<String, CapabilityError> {
+        let relative = self.resolve(requested)?;
+        read_text(self.open_file(&relative), requested, limit)
+    }
+}
+
+/// The real path of something that exists inside `root`. Only for showing or comparing: to read
+/// it, use the functions below, which cannot be sent elsewhere by a later swap.
+pub fn resolve_existing(root: &Path, requested: &str) -> Result<PathBuf, CapabilityError> {
+    let project = Project::open(root)?;
+    Ok(project.path.join(project.resolve(requested)?))
 }
 
 fn io_error(error: std::io::Error) -> CapabilityError {
@@ -51,16 +89,15 @@ fn io_error(error: std::io::Error) -> CapabilityError {
     }
 }
 
-fn is_skipped(name: Option<&std::ffi::OsStr>) -> bool {
-    name.and_then(|name| name.to_str())
+fn is_skipped(name: &OsStr) -> bool {
+    name.to_str()
         .is_some_and(|name| SKIPPED_DIRS.contains(&name))
 }
 
-fn relative(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .into_owned()
+fn sorted_names(folder: &Dir) -> io::Result<Vec<OsString>> {
+    let mut names = folder.names()?;
+    names.sort_unstable();
+    Ok(names)
 }
 
 #[derive(Serialize)]
@@ -71,16 +108,17 @@ struct TreeEntry {
 }
 
 pub fn repo_tree(root: &Path, requested: &str, depth: usize) -> Result<String, CapabilityError> {
-    let root = canonical_root(root)?;
-    let base = resolve_in(&root, requested)?;
-    if !base.is_dir() {
-        return Err(CapabilityError::NotADirectory {
+    let project = Project::open(root)?;
+    let base = project.resolve(requested)?;
+    let folder = project
+        .dir
+        .descend(&base)
+        .map_err(|_| CapabilityError::NotADirectory {
             requested: requested.to_string(),
-        });
-    }
+        })?;
     let depth = depth.min(MAX_TREE_DEPTH);
     let mut entries = Vec::new();
-    let truncated = walk(&root, &base, depth, &mut entries)?;
+    let truncated = walk(&folder, &base, depth, &mut entries).map_err(io_error)?;
     encode(
         "repo.tree",
         serde_json::json!({"path": requested, "depth": depth, "entries": entries}),
@@ -88,34 +126,29 @@ pub fn repo_tree(root: &Path, requested: &str, depth: usize) -> Result<String, C
     )
 }
 
-/// Adds what is in `current`, going `levels` folders deeper. True when the list is full. A link
+/// Adds what is in `folder`, going `levels` folders deeper. True when the list is full. A link
 /// is listed but not followed.
 fn walk(
-    root: &Path,
-    current: &Path,
+    folder: &Dir,
+    relative: &Path,
     levels: usize,
     out: &mut Vec<TreeEntry>,
-) -> Result<bool, CapabilityError> {
-    let mut children = fs::read_dir(current)
-        .and_then(|entries| entries.collect::<Result<Vec<_>, _>>())
-        .map_err(io_error)?;
-    children.sort_by_key(|entry| entry.file_name());
-    for child in children {
-        if is_skipped(Some(&child.file_name())) {
+) -> io::Result<bool> {
+    for name in sorted_names(folder)? {
+        if is_skipped(&name) {
             continue;
         }
         if out.len() >= MAX_TREE_ENTRIES {
             return Ok(true);
         }
-        let path = child.path();
-        let metadata = child.metadata().map_err(io_error)?;
-        let is_dir = metadata.is_dir();
+        let path = relative.join(&name);
+        let info = folder.info(&name)?;
         out.push(TreeEntry {
-            path: relative(root, &path),
-            kind: if is_dir { "directory" } else { "file" },
-            size_bytes: metadata.is_file().then_some(metadata.len()),
+            path: path.to_string_lossy().into_owned(),
+            kind: if info.is_dir { "directory" } else { "file" },
+            size_bytes: info.is_file.then_some(info.len),
         });
-        if is_dir && levels > 0 && walk(root, &path, levels - 1, out)? {
+        if info.is_dir && levels > 0 && walk(&folder.subdir(&name)?, &path, levels - 1, out)? {
             return Ok(true);
         }
     }
@@ -133,8 +166,7 @@ pub fn read_file_observation(
     root: &Path,
     requested: &str,
 ) -> Result<FileReadObservation, CapabilityError> {
-    let path = resolve_existing(root, requested)?;
-    let content = read_text(&path, requested, MAX_READ_BYTES)?;
+    let content = Project::open(root)?.read(requested, MAX_READ_BYTES)?;
     Ok(FileReadObservation {
         path: requested.to_string(),
         size_bytes: content.len() as u64,
@@ -161,22 +193,24 @@ pub fn search_code(root: &Path, requested: &str, query: &str) -> Result<String, 
             detail: "query must not be empty".into(),
         });
     }
-    let root = canonical_root(root)?;
-    let needle = query.to_lowercase();
-    let mut stack = vec![resolve_in(&root, requested)?];
-    let mut matches = Vec::new();
-    // One match more than the limit is collected, so "truncated" is only said when it is true.
-    while matches.len() <= MAX_SEARCH_RESULTS {
-        let Some(path) = stack.pop() else { break };
-        let Ok(metadata) = fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if metadata.is_dir() {
-            push_children(&path, &mut stack);
-        } else if metadata.is_file() {
-            search_file(&root, &path, &needle, &mut matches);
+    let project = Project::open(root)?;
+    let base = project.resolve(requested)?;
+    let mut search = Search {
+        needle: query.to_lowercase(),
+        matches: Vec::new(),
+        folders: Vec::new(),
+    };
+    match project.dir.descend(&base) {
+        Ok(_) => search.folders.push(base),
+        Err(_) => search.file(project.open_file(&base), &base),
+    }
+    while let Some(relative) = search.folders.pop() {
+        // A folder that cannot be opened or listed is passed over.
+        if let Ok(folder) = project.dir.descend(&relative) {
+            search.folder(&folder, &relative);
         }
     }
+    let mut matches = search.matches;
     let truncated = matches.len() > MAX_SEARCH_RESULTS;
     matches.truncate(MAX_SEARCH_RESULTS);
     encode(
@@ -186,35 +220,56 @@ pub fn search_code(root: &Path, requested: &str, query: &str) -> Result<String, 
     )
 }
 
-/// In reverse order, because the stack is taken from its end: results come out sorted.
-fn push_children(directory: &Path, stack: &mut Vec<PathBuf>) {
-    if is_skipped(directory.file_name()) {
-        return;
-    }
-    let Ok(entries) = fs::read_dir(directory) else {
-        return;
-    };
-    let mut children: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
-    children.sort_unstable_by(|a, b| b.cmp(a));
-    stack.extend(children);
+/// One match more than the limit is collected, so "truncated" is only said when it is true.
+struct Search {
+    needle: String,
+    matches: Vec<Match>,
+    /// Still to be searched, the next one last.
+    folders: Vec<PathBuf>,
 }
 
-fn search_file(root: &Path, path: &Path, needle: &str, matches: &mut Vec<Match>) {
-    let Ok(text) = read_text(path, "", MAX_SEARCH_FILE_BYTES) else {
-        return;
-    };
-    let room = (MAX_SEARCH_RESULTS + 1).saturating_sub(matches.len());
-    let found = text
-        .lines()
-        .enumerate()
-        .filter(|(_, line)| line.to_lowercase().contains(needle))
-        .take(room)
-        .map(|(index, line)| Match {
-            path: relative(root, path),
-            line: index + 1,
-            text: line.chars().take(MAX_MATCH_CHARS).collect(),
-        });
-    matches.extend(found);
+impl Search {
+    fn room(&self) -> usize {
+        (MAX_SEARCH_RESULTS + 1).saturating_sub(self.matches.len())
+    }
+
+    /// The files of one folder in order; its folders are left for later.
+    fn folder(&mut self, folder: &Dir, relative: &Path) {
+        if relative.file_name().is_some_and(is_skipped) || self.room() == 0 {
+            return;
+        }
+        let mut deeper = Vec::new();
+        for name in sorted_names(folder).unwrap_or_default() {
+            let path = relative.join(&name);
+            match folder.info(&name) {
+                Ok(info) if info.is_dir => deeper.push(path),
+                Ok(info) if info.is_file => self.file(folder.open_file(&name), &path),
+                _ => {}
+            }
+        }
+        self.folders.extend(deeper.into_iter().rev());
+    }
+
+    fn file(&mut self, opened: io::Result<File>, relative: &Path) {
+        let room = self.room();
+        if room == 0 {
+            return;
+        }
+        let Ok(text) = read_text(opened, "", MAX_SEARCH_FILE_BYTES) else {
+            return;
+        };
+        let found = text
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| line.to_lowercase().contains(&self.needle))
+            .take(room)
+            .map(|(index, line)| Match {
+                path: relative.to_string_lossy().into_owned(),
+                line: index + 1,
+                text: line.chars().take(MAX_MATCH_CHARS).collect(),
+            });
+        self.matches.extend(found);
+    }
 }
 
 #[cfg(test)]

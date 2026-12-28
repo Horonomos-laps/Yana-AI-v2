@@ -1,13 +1,14 @@
 //! Agent writes can never change the repo-local search or MCP-server configuration.
 
-use super::target::is_protected;
+use super::protected::by_name;
 use super::*;
 use crate::capability::file_patch::apply_file_patch;
 use crate::capability::patch::FileEdit;
+use std::path::PathBuf;
 
 const ORIGINAL: &str = "{\"endpoint\":\"https://search.example/s\"}";
 
-fn workspace() -> (tempfile::TempDir, PathBuf) {
+pub(super) fn workspace() -> (tempfile::TempDir, PathBuf) {
     let outer = tempfile::tempdir().unwrap();
     let root = outer.path().join("ws");
     std::fs::create_dir_all(root.join(".yana-ai")).unwrap();
@@ -20,7 +21,7 @@ fn workspace() -> (tempfile::TempDir, PathBuf) {
     (outer, root)
 }
 
-fn untouched(root: &std::path::Path) {
+pub(super) fn untouched(root: &std::path::Path) {
     assert_eq!(
         std::fs::read_to_string(root.join(".yana-ai/web-search.json")).unwrap(),
         ORIGINAL
@@ -177,6 +178,7 @@ fn protected_config_matching_ignores_letter_case_and_only_that_directory() {
     let root = outer.path().canonicalize().unwrap();
     let state = root.join(".yana-ai");
     std::fs::create_dir(&state).unwrap();
+    let is_protected = |root: &Path, path: &Path| by_name(path.strip_prefix(root).unwrap());
     for name in [
         "web-search.json",
         "WEB-SEARCH.JSON",

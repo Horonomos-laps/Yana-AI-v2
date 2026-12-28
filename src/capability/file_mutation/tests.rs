@@ -1,5 +1,6 @@
 use super::*;
 use std::fs;
+use std::path::PathBuf;
 
 fn tmp_repo(tag: &str) -> PathBuf {
     let root =

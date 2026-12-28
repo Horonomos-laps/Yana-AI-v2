@@ -26,11 +26,18 @@ fn config_relative_path(requested: &str) -> Result<String, CapabilityError> {
             ),
         });
     }
-    // Without regard to case: macOS and Windows would open the same file.
-    if stripped.eq_ignore_ascii_case(LOCK_FILE_NAME) {
+    // As a file system that ignores letter case would compare them.
+    if file_mutation::folded(stripped) == LOCK_FILE_NAME {
         return Err(CapabilityError::InvalidInput {
             detail: format!(
                 "{LOCK_FILE_NAME} cannot be written through config.write — it is regenerated only by core/scripts/update-core-lock.sh after a human reviews the underlying change (67-core-integrity-lock-law)"
+            ),
+        });
+    }
+    if !stripped.is_ascii() {
+        return Err(CapabilityError::InvalidInput {
+            detail: format!(
+                "'{requested}': a file name in {CONFIG_DIR}/ may only use ASCII characters"
             ),
         });
     }
