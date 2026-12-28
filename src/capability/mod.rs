@@ -7,10 +7,14 @@
 mod bounded_read;
 pub mod command;
 pub mod config_trust;
+pub mod config_write;
 mod envelope;
 pub mod error;
 pub mod evidence;
+pub mod file_mutation;
+pub mod file_patch;
 pub mod lease;
+pub mod patch;
 pub mod program_path;
 pub mod repo;
 pub mod untrusted;
