@@ -15,5 +15,26 @@ mod failure;
 mod http;
 mod stream;
 
+use crate::model::catalog::find_provider;
+use crate::model::provider::ChatProvider;
+use std::sync::Arc;
+
+/// The connection for a provider's id or alias, in the form `model::wiring` asks for. An address
+/// a person enters goes through `openai_compat::custom` instead.
+pub fn select_provider(name: &str) -> Result<Arc<dyn ChatProvider>, String> {
+    // The name is not repeated: people do paste keys into the wrong place.
+    let entry = find_provider(name).ok_or("unknown provider")?;
+    match entry.id {
+        "anthropic" => Ok(Arc::new(anthropic::AnthropicProvider::default())),
+        "gemini" => Ok(Arc::new(gemini::GeminiProvider::default())),
+        id => match openai_compat::builtin(id) {
+            Some(provider) => Ok(Arc::new(provider)),
+            None => Err(format!("no connection for the provider {id}")),
+        },
+    }
+}
+
 #[cfg(test)]
 mod testing;
+#[cfg(test)]
+mod tests;
