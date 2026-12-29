@@ -4,17 +4,43 @@
 use std::io::Write;
 use std::process::{Command, Stdio};
 
+#[path = "hook_cli/shell_folders.rs"]
+mod shell_folders;
+#[path = "hook_cli/shell_unproven.rs"]
+mod shell_unproven;
+#[path = "hook_cli/shell_writes.rs"]
+mod shell_writes;
+
 const BLOCK: i32 = 2;
 const ALLOW: i32 = 0;
 
 fn run(args: &[&str], stdin: &str) -> (i32, String) {
     let dir = tempfile::tempdir().expect("temp dir");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_yana-guard"))
+    run_in(dir.path(), args, stdin)
+}
+
+/// `run` in a project folder the caller made.
+fn run_in(project: &std::path::Path, args: &[&str], stdin: &str) -> (i32, String) {
+    run_with_state(project, None, args, stdin)
+}
+
+/// `run_in` with the signing key kept in `state` instead of the default place.
+fn run_with_state(
+    project: &std::path::Path,
+    state: Option<&std::path::Path>,
+    args: &[&str],
+    stdin: &str,
+) -> (i32, String) {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_yana-guard"));
+    match state {
+        Some(state) => command.env("YANA_STATE_DIR", state),
+        None => command.env_remove("YANA_STATE_DIR"),
+    };
+    let mut child = command
         .args(args)
-        .current_dir(dir.path())
-        .env("HOME", dir.path())
-        .env("CLAUDE_PROJECT_DIR", dir.path())
-        .env_remove("YANA_STATE_DIR")
+        .current_dir(project)
+        .env("HOME", project)
+        .env("CLAUDE_PROJECT_DIR", project)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -265,4 +291,117 @@ fn observability_reads_back_what_the_audit_hook_wrote() {
     assert_eq!(code, ALLOW);
     assert!(out.contains("Bash") && out.contains("Write"), "{out}");
     assert!(out.contains("TOTAL") && out.contains('3'), "{out}");
+}
+
+/// macOS opens `settings.json` for each of these names; nothing has to exist yet.
+#[test]
+fn look_alike_letters_do_not_hide_a_protected_path() {
+    for path in [
+        ".claude/\u{17F}ettings.json",
+        ".claude/\u{17F}ettings.local.json",
+        ".claude/hook\u{17F}/x.sh",
+        ".codex/hoo\u{212A}s.json",
+        "core/rule\u{17F}/a.md",
+        "core/gate\u{17F}/a.md",
+        ".yana-ai/execution-receipt\u{17F}.jsonl",
+    ] {
+        assert_eq!(run(&["self-mod"], &write_tool(path)).0, BLOCK, "{path:?}");
+        for command in [
+            format!("echo x > {path}"),
+            format!("echo x >> {path}"),
+            format!("cp a {path}"),
+            format!("mv a {path}"),
+            format!("rm {path}"),
+        ] {
+            let code = run(&["blast-radius"], &bash(&command)).0;
+            assert_eq!(code, BLOCK, "{command:?}");
+        }
+    }
+}
+
+#[test]
+fn look_alike_letters_do_not_hide_the_signing_key() {
+    for path in [
+        "/tmp/\u{17F}igning-key.hex",
+        "~/.local/\u{17F}tate/yana-ai/x",
+        "~/.local/\u{FB06}ate/yana-ai/x",
+    ] {
+        assert_eq!(run(&["self-mod"], &write_tool(path)).0, BLOCK, "{path:?}");
+        let command = format!("cat {path}");
+        assert_eq!(run(&["blast-radius"], &bash(&command)).0, BLOCK, "{path:?}");
+    }
+}
+
+#[test]
+fn ordinary_names_with_other_letters_are_allowed() {
+    for path in [
+        "ghi ch\u{FA}.md",
+        "t\u{E0}i li\u{1EC7}u/c\u{1EA5}u h\u{EC}nh.json",
+        ".claude/agents/tr\u{1EE3} l\u{FD}.md",
+    ] {
+        assert_eq!(run(&["self-mod"], &write_tool(path)).0, ALLOW, "{path:?}");
+        let command = format!("echo x > '{path}'");
+        assert_eq!(run(&["blast-radius"], &bash(&command)).0, ALLOW, "{path:?}");
+    }
+}
+
+/// An accented letter is one character or two, and macOS accepts both for the same folder.
+#[cfg(target_os = "macos")]
+fn both_forms(parent: &std::path::Path) -> [std::path::PathBuf; 2] {
+    let one = parent.join("D\u{1EF1} \u{E1}n");
+    let two = parent.join("Du\u{31B}\u{323} a\u{301}n");
+    std::fs::create_dir_all(&one).expect("folder");
+    assert!(two.exists(), "the same folder under its other name");
+    [one, two]
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn the_other_unicode_form_of_the_project_folder_does_not_hide_a_protected_path() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let [one, two] = both_forms(temp.path());
+    for (project, spelled) in [(&one, &two), (&two, &one)] {
+        for (file, expected) in [(".claude/settings.json", BLOCK), ("src/a.rs", ALLOW)] {
+            let path = spelled.join(file).display().to_string();
+            let redirect = bash(&format!("echo x > '{path}'"));
+            for (guard, payload) in [("self-mod", write_tool(&path)), ("blast-radius", redirect)] {
+                let code = run_in(project, &[guard], &payload).0;
+                assert_eq!(code, expected, "{guard} {path:?}");
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn the_other_unicode_form_of_the_state_directory_does_not_hide_the_signing_key() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let project = temp.path().join("project");
+    std::fs::create_dir(&project).expect("project folder");
+    let forms = both_forms(temp.path());
+    let mut missed = Vec::new();
+    for (state, spelled) in [(&forms[0], &forms[1]), (&forms[1], &forms[0])] {
+        let path = spelled.join("checkpoint.json").display().to_string();
+        for (guard, payload) in [
+            ("self-mod", write_tool(&path)),
+            ("blast-radius", bash(&format!("cat '{path}'"))),
+            ("blast-radius", bash(&format!("tool --in='{path}'"))),
+            ("blast-radius", bash(&format!("cat <'{path}'"))),
+        ] {
+            if run_with_state(&project, Some(state), &[guard], &payload).0 != BLOCK {
+                missed.push(payload);
+            }
+        }
+        let beside = temp
+            .path()
+            .join("Du\u{31B}\u{323} kha\u{301}c/a")
+            .display()
+            .to_string();
+        let other = bash(&format!("cat '{beside}'"));
+        assert_eq!(
+            run_with_state(&project, Some(state), &["blast-radius"], &other).0,
+            ALLOW
+        );
+    }
+    assert!(missed.is_empty(), "allowed: {missed:#?}");
 }

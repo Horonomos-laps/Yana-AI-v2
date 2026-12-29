@@ -11,8 +11,8 @@
 //! that touches 4000 files or reaches into `core/rules/` is dangerous whether
 //! it spells itself `rm`, `find`, or `truncate`.
 //!
-//! Flow: read PreToolUse payload → tokenize with `shell-words` → extract
-//! write/delete operands → expand globs + walk with `walkdir` for the REAL file
+//! Flow: read PreToolUse payload → split into simple commands (shell_commands.rs) →
+//! extract write/delete operands (write_targets.rs) → expand globs + walk with `walkdir` for the REAL file
 //! count (capped so a walk over `/` can't hang) → deny if any operand is in a
 //! protected path (see blast_paths.rs) or the total exceeds the ceiling.
 //!
@@ -20,8 +20,10 @@
 //! own filesystem view) — NOT a kernel sandbox, and does not claim to be. It
 //! closes the "looks innocent, wipes the repo" gap regex structurally cannot.
 
-use super::blast_paths::protected_hit;
+use super::blast_reach::{count_named, matches_hidden_names, protected_target};
 use super::key_paths::command_mentions_signing_key;
+use super::shell_commands::ends_in_a_quote;
+use super::write_targets::write_targets;
 use serde::Deserialize;
 use std::io::Read;
 use std::path::Path;
@@ -106,24 +108,25 @@ pub fn cmd_blast_radius() -> i32 {
         return 0;
     }
 
-    // shell-words gives correct operand boundaries through quotes/escapes.
-    // If it can't parse (exotic/garbled command), fail closed: an unparseable
-    // command is one we cannot measure, so we don't pass it.
-    let tokens =
-        match shell_words::split(&command) {
-            Ok(t) => t,
-            Err(_) => return deny_json(
-                "Blocked: blast-radius guard could not tokenize this command (unbalanced quotes \
-                 or escapes). A command that can't be parsed can't be measured — rephrase it.",
-            ),
-        };
+    // Fail closed on a garbled command: one that cannot be parsed cannot be measured.
+    if ends_in_a_quote(&command) {
+        return deny_json(
+            "Blocked: blast-radius guard could not tokenize this command (unbalanced quotes \
+             or escapes). A command that can't be parsed can't be measured — rephrase it.",
+        );
+    }
 
     // The signing key is secret to reads too, so check before write operands.
     if command_mentions_signing_key(&command) {
         return deny_json("Blocked: command names the receipt signing key or its state directory (docs/RECEIPT-SIGNING.md).");
     }
 
-    let targets = extract_write_targets(&tokens, &command);
+    let Ok(targets) = write_targets(&command) else {
+        return deny_json(
+            "Blocked: this command nests other commands too deeply, or names too many paths, for \
+             the blast-radius guard to follow. Run it in smaller steps.",
+        );
+    };
     if targets.is_empty() {
         return 0; // no write/delete-class operand detected
     }
@@ -131,11 +134,12 @@ pub fn cmd_blast_radius() -> i32 {
     let cap = walk_cap();
     let mut total_files = 0usize;
     let protected = protected_prefixes();
+    let dots = matches_hidden_names(&command);
 
-    for raw in &targets {
+    for target in &targets {
         // 1) Protected-path check — independent of file count. Touching the
         //    safety surface in bulk is blocked even for a single file.
-        if let Some(hit) = protected_hit(raw, &protected) {
+        if let Some(hit) = protected_target(target, &protected, dots) {
             return deny_json(&format!(
                 "Blocked: command targets a protected path '{hit}'. Bulk write/delete operations \
                  are not allowed inside Yana AI's own safety surface (rules, hooks, gates, .git, \
@@ -144,6 +148,9 @@ pub fn cmd_blast_radius() -> i32 {
         }
 
         // 2) Real file count via a bounded walk.
+        let Some(raw) = &target.counted else {
+            continue;
+        };
         let n = count_files(raw, cap);
         if n >= cap {
             return deny_json(&format!(
@@ -166,68 +173,13 @@ pub fn cmd_blast_radius() -> i32 {
     0
 }
 
-/// Pull path-like operands from write/delete-class invocations.
-///
-/// We intentionally over-collect (false positives just trigger a cheap walk),
-/// but we anchor on the *tool* so a read-only `grep -r .` or `cat ./big` isn't
-/// counted as a write target.
-fn extract_write_targets(tokens: &[String], raw_command: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    if tokens.is_empty() {
-        return out;
-    }
-
-    // Redirection truncates/overwrites a file: `cmd > file`, `cmd >> file`.
-    // shell-words keeps `>`/`>>` as their own tokens; the next token is the sink.
-    for w in tokens.windows(2) {
-        if w[0] == ">" || w[0] == ">>" {
-            out.push(w[1].clone());
-        }
-    }
-
-    let head = tokens[0].as_str();
-    let is_path = |s: &str| !s.starts_with('-') && s != ">" && s != ">>";
-
-    match head {
-        // Classic destroyers — every non-flag operand is a target.
-        "rm" | "shred" | "truncate" | "mv" | "dd" => {
-            out.extend(tokens[1..].iter().filter(|t| is_path(t)).cloned());
-        }
-        // `cp -r src dst` can clobber an existing dst tree — count the dst.
-        "cp" | "rsync" => {
-            let paths: Vec<&String> = tokens[1..].iter().filter(|t| is_path(t)).collect();
-            if let Some(dst) = paths.last() {
-                out.push((*dst).clone());
-            }
-        }
-        // `find <path> ... -delete|-exec rm` — the path arg is the root, and we
-        // only care when it's actually a destructive find.
-        "find" => {
-            let destructive = raw_command.contains("-delete")
-                || raw_command.contains("-exec rm")
-                || raw_command.contains("-exec  rm")
-                || raw_command.contains("-execdir rm");
-            if destructive {
-                // first non-flag operand after `find` is the search root
-                if let Some(root) = tokens[1..].iter().find(|t| is_path(t)) {
-                    out.push(root.clone());
-                }
-            }
-        }
-        // `git clean` deletes untracked files across the worktree.
-        "git" if tokens.get(1).map(|s| s == "clean").unwrap_or(false) => {
-            out.push(".".to_string());
-        }
-        _ => {}
-    }
-
-    out
-}
-
 /// Count real files under `raw` (expanding a trailing glob), bounded by `cap`.
 /// A non-existent path counts as 0 (e.g. `rm newfile` that doesn't exist yet
 /// is harmless). A single existing file counts as 1. A directory walks.
 fn count_files(raw: &str, cap: usize) -> usize {
+    if let Some((folder, name)) = raw.rsplit_once("/**/") {
+        return count_named(Path::new(folder), name, cap);
+    }
     // Glob expansion first: `rm build/*.o` -> each match walked.
     if raw.contains('*') || raw.contains('?') || raw.contains('[') {
         if let Ok(paths) = glob::glob(raw) {
