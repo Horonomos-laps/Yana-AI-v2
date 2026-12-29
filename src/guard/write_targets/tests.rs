@@ -15,9 +15,9 @@ fn counted(command: &str) -> Vec<String> {
 
 fn reaches(command: &str, path: &str) -> bool {
     let found = write_targets(command).unwrap();
-    found
-        .iter()
-        .any(|target| target.path == path || target.also.iter().any(|p| p == path))
+    found.iter().any(|target| {
+        target.also.iter().any(|p| p == path) || target.places.iter().any(|p| p.path == path)
+    })
 }
 
 #[test]
@@ -108,11 +108,14 @@ fn only_commands_that_can_hit_many_files_are_counted_after_the_first() {
 
 #[test]
 fn find_and_git_clean_delete_below_their_folder() {
-    assert_eq!(paths("ls && find a b -name x -delete"), ["a", "b"]);
+    assert_eq!(paths("ls && find a b -delete"), ["a", "b"]);
+    assert_eq!(paths("find a b/ -name x -delete"), ["a/**/x", "b/**/x"]);
     assert_eq!(paths("find -L a -exec /bin/rm {} +"), ["a"]);
     assert_eq!(paths("find -delete"), ["."]);
     assert!(paths("find a -name x -exec cat {} +").is_empty());
-    assert_eq!(paths("ls; git clean -n"), ["."]);
+    assert_eq!(paths("ls; git clean -f"), ["."]);
+    assert_eq!(paths("git clean -fdx a b"), ["a", "b"]);
+    assert!(paths("git clean -nd").is_empty());
 }
 
 #[test]

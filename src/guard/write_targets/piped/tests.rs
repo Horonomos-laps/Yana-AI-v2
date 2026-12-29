@@ -3,7 +3,8 @@ use super::super::Below;
 
 fn places(command: &str) -> Vec<(String, Below)> {
     let found = write_targets(command).unwrap();
-    found.into_iter().flat_map(|target| target.places).collect()
+    let places = found.into_iter().flat_map(|target| target.places);
+    places.map(|place| (place.path, place.below)).collect()
 }
 
 fn reaches(command: &str, path: &str) -> bool {
@@ -35,5 +36,10 @@ fn a_search_pattern_is_not_a_path_and_guesses_are_not_counted() {
     let found = write_targets("find . -name x | xargs rm -r").unwrap();
     assert!(found.iter().all(|target| target.counted.is_none()));
     let all = places("find . -name x | xargs rm -r");
-    assert!(all.contains(&(".".to_string(), Below::Some)));
+    assert!(all.contains(&("./**/x".to_string(), Below::Some)));
+    assert!(
+        places("cat f | xargs rm").is_empty(),
+        "content is not a name"
+    );
+    assert!(places("grep -o word f | xargs rm").is_empty());
 }

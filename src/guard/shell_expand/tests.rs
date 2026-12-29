@@ -57,6 +57,27 @@ fn a_variable_keeps_all_its_values_and_the_one_of_the_environment() {
 }
 
 #[test]
+fn a_command_that_surely_runs_replaces_the_old_values() {
+    let mut variables = after(&["F=a", "F=b"]);
+    let sure = |variables: &mut Variables, command: &str| {
+        let words: Vec<String> = command.split(' ').map(String::from).collect();
+        assert_eq!(variables.note_sure(&words), Ok(()));
+    };
+    sure(&mut variables, "F=c");
+    assert_eq!(variables.readings("$F").unwrap(), ["$F", "c"]);
+    sure(&mut variables, "F=$F/d G=e");
+    assert_eq!(variables.readings("$F").unwrap(), ["$F", "c/d"]);
+    sure(&mut variables, "for F in x y");
+    assert_eq!(variables.readings("$F").unwrap(), ["$F", "x", "y"]);
+    sure(&mut variables, "F=z cmd");
+    assert_reads(&variables, "$F", &["x", "y", "z"]);
+    sure(&mut variables, "export PWD=/new");
+    assert_eq!(variables.readings("$PWD").unwrap(), ["$PWD", "/new"]);
+    variables.forget("PWD");
+    assert_eq!(variables.readings("$PWD").unwrap(), ["$PWD", "/work/repo"]);
+}
+
+#[test]
 fn values_may_hold_other_variables() {
     let variables = after(&["D=.claude", "F=$D/settings", "G=${F}.json"]);
     assert_reads(&variables, "$PWD/$G", &["/work/repo/.claude/settings.json"]);
@@ -75,11 +96,15 @@ fn a_variable_may_be_built_from_its_own_earlier_value() {
 }
 
 #[test]
-fn operators_give_the_changed_and_the_unchanged_value() {
+fn operators_change_the_value_when_their_text_is_in_it() {
     let variables = after(&["F=a/b.txt"]);
-    assert_reads(&variables, "${F%.txt}", &["a/b", "a/b.txt"]);
-    assert_reads(&variables, "${F#a/}", &["b.txt", "a/b.txt"]);
-    assert_reads(&variables, "${F/b/c}", &["a/c.txt", "a/b.txt"]);
+    assert_reads(&variables, "${F%.txt}", &["a/b"]);
+    assert_reads(&variables, "${F#a/}", &["b.txt"]);
+    assert_reads(&variables, "${F%.*}", &["a/b.txt"]);
+    assert_eq!(
+        variables.readings("${F/b/c}").unwrap(),
+        ["${F/b/c}", "a/c.txt"]
+    );
     assert_reads(&variables, "${F:-other}", &["a/b.txt", "other"]);
     assert_reads(&variables, "${NONE:-other}", &["other"]);
     assert_reads(&variables, "${NONE:=other}/x", &["other/x"]);

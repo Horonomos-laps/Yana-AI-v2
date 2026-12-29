@@ -47,14 +47,51 @@ pub fn effective(words: &[String]) -> &[String] {
             // `function name { command`
             rest = after.get(1..).unwrap_or(&[]);
         } else if WRAPPERS.contains(&program(first).as_str()) {
-            // An option's value (`-u me`, `timeout 5`) must not pass for the program.
-            let known = after.iter().position(|w| is_known(&program(w)));
-            rest = &after[known.unwrap_or(0)..];
+            rest = &after[wrapped_at(&program(first), after)..];
         } else {
             break;
         }
     }
     rest
+}
+
+/// Where the program that a wrapper starts stands. An option's value (`-u me`, `timeout 5`) must
+/// not pass for it, nor may `sudo pip install` be read as `install`.
+fn wrapped_at(wrapper: &str, words: &[String]) -> usize {
+    let mut value_next = false;
+    for (at, word) in words.iter().enumerate() {
+        let option = word.starts_with('-');
+        if option {
+            value_next = may_take_a_value(wrapper, word);
+        } else if is_assignment(word) || word.starts_with(|c: char| c.is_ascii_digit()) {
+            value_next = false;
+        } else if !value_next || is_known(&program(word)) {
+            return at;
+        } else {
+            value_next = false;
+        }
+    }
+    0
+}
+
+/// When in doubt yes: then the next word is only taken for a program when the guard knows it.
+fn may_take_a_value(wrapper: &str, option: &str) -> bool {
+    let flags = match wrapper {
+        "sudo" => "nEHSisbkKAPB",
+        "env" => "i0v",
+        "xargs" => "0rtpxo",
+        "time" => "plhav",
+        "command" => "pvV",
+        "caffeinate" => "disum",
+        "setsid" => "cfw",
+        _ => "",
+    };
+    let letters = option.trim_start_matches('-');
+    if option.starts_with("--") {
+        return !letters.contains('=');
+    }
+    let first = letters.find(|c| !flags.contains(c));
+    first.is_some_and(|at| at + 1 == letters.len())
 }
 
 /// The words after `if`, `then`, `{` and the like.

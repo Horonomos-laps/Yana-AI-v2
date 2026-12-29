@@ -5,7 +5,10 @@
 //! separators, redirections, here-documents and substitutions. It does not expand variables or
 //! globs, and it is lenient: text a shell would refuse still gives the commands found in it.
 
-use super::shell_programs::{effective, is_shell, join, program, shell_script};
+use ending::End;
+
+pub use ending::cd_operand;
+pub use substitutions::NEW_FOLDER;
 
 /// One command: its words without quotes, the files its redirections write, and the folder
 /// the `cd` commands before it lead to (empty when there were none).
@@ -16,6 +19,19 @@ pub struct Simple {
     pub dir: String,
     /// Does it read what the command before it prints?
     pub piped: bool,
+    pub after: After,
+    /// Does it surely run, exactly once, before the commands after it?
+    pub sure: bool,
+}
+
+/// When does a command run, seen from the one before it?
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub enum After {
+    #[default]
+    Any,
+    /// Only when that one succeeded.
+    Success,
+    Other,
 }
 
 /// Commands nested deeper than the guard follows. The caller must refuse.
@@ -28,6 +44,14 @@ pub fn simple_commands(command: &str) -> Result<Vec<Simple>, TooDeep> {
     let mut out = Vec::new();
     parse(command, "", 0, &mut out)?;
     Ok(out)
+}
+
+/// Does the line end inside a quote? Then the commands found in it are a guess. An apostrophe in
+/// a here-document or a comment is only text.
+pub fn ends_in_a_quote(command: &str) -> bool {
+    let mut out = Vec::new();
+    let mut parser = Parser::new(command, "", 0, &mut out);
+    parser.run().is_ok() && parser.open_quote
 }
 
 /// What the word being read is for.
@@ -50,7 +74,15 @@ struct Parser<'a> {
     role: Role,
     now: Simple,
     outer_dirs: Vec<String>,
+    /// For `popd` and `cd -`.
+    pushed: Vec<String>,
+    last_dir: String,
+    /// How many `if`, loops and function bodies are open.
+    blocks: usize,
+    open_quote: bool,
     here_docs: Vec<(String, bool)>,
+    /// Here-documents whose end was looked for and is not in the text.
+    endless: Vec<(String, bool)>,
     out: &'a mut Vec<Simple>,
 }
 
@@ -58,29 +90,38 @@ fn parse(text: &str, dir: &str, depth: usize, out: &mut Vec<Simple>) -> Result<(
     if depth > MAX_DEPTH {
         return Err(TooDeep);
     }
-    let mut parser = Parser {
-        text: text.chars().collect(),
-        at: 0,
-        depth,
-        word: None,
-        role: Role::default(),
-        now: Simple {
-            dir: dir.to_string(),
-            ..Simple::default()
-        },
-        outer_dirs: Vec::new(),
-        here_docs: Vec::new(),
-        out,
-    };
-    parser.run()
+    Parser::new(text, dir, depth, out).run()
 }
 
-impl Parser<'_> {
+impl<'a> Parser<'a> {
+    fn new(text: &str, dir: &str, depth: usize, out: &'a mut Vec<Simple>) -> Self {
+        Self {
+            text: text.chars().collect(),
+            at: 0,
+            depth,
+            word: None,
+            role: Role::default(),
+            now: Simple {
+                dir: dir.to_string(),
+                ..Simple::default()
+            },
+            outer_dirs: Vec::new(),
+            pushed: Vec::new(),
+            last_dir: dir.to_string(),
+            blocks: 0,
+            open_quote: false,
+            here_docs: Vec::new(),
+            endless: Vec::new(),
+            out,
+        }
+    }
+
     fn run(&mut self) -> Result<(), TooDeep> {
         while let Some(c) = self.take() {
             match c {
                 '\\' => match self.take() {
-                    Some('\n') | None => {}
+                    Some('\n') => {}
+                    None => self.open_quote = true,
                     Some(next) => self.push(next),
                 },
                 '\'' => self.single_quoted(false),
@@ -93,7 +134,11 @@ impl Parser<'_> {
                     }
                 }
                 '\n' => {
-                    let shell = self.end_command()?;
+                    self.end_word();
+                    if self.in_loop_head() {
+                        continue;
+                    }
+                    let shell = self.end_command(End::Sequence)?;
                     self.skip_here_docs(shell)?;
                 }
                 c if c.is_whitespace() => self.end_word(),
@@ -102,19 +147,31 @@ impl Parser<'_> {
                     self.redirect_out()?;
                 }
                 '|' => {
-                    self.end_command()?;
-                    self.now.piped = !self.take_if('|');
+                    let end = if self.take_if('|') {
+                        End::Or
+                    } else {
+                        End::Pipe
+                    };
                     self.take_if('&');
+                    self.end_command(end)?;
                 }
-                ';' | '&' => {
-                    self.end_command()?;
+                '&' => {
+                    let end = if self.take_if('&') {
+                        End::And
+                    } else {
+                        End::Background
+                    };
+                    self.end_command(end)?;
+                }
+                ';' => {
+                    self.end_command(End::Sequence)?;
                 }
                 '(' => {
-                    self.end_command()?;
+                    self.end_command(End::Sequence)?;
                     self.outer_dirs.push(self.now.dir.clone());
                 }
                 ')' => {
-                    self.end_command()?;
+                    self.end_command(End::Sequence)?;
                     if let Some(dir) = self.outer_dirs.pop() {
                         self.now.dir = dir;
                     }
@@ -124,8 +181,13 @@ impl Parser<'_> {
                 c => self.push(c),
             }
         }
-        self.end_command()?;
+        self.end_command(End::Sequence)?;
         Ok(())
+    }
+
+    /// `for name` may stand on a line of its own, before `in`.
+    fn in_loop_head(&self) -> bool {
+        self.now.words.len() == 2 && self.now.words[0] == "for"
     }
 
     fn peek(&self) -> Option<char> {
@@ -162,6 +224,7 @@ impl Parser<'_> {
                 c => self.push(c),
             }
         }
+        self.open_quote = true;
     }
 
     fn double_quoted(&mut self) -> Result<(), TooDeep> {
@@ -182,6 +245,7 @@ impl Parser<'_> {
                 c => self.push(c),
             }
         }
+        self.open_quote = true;
         Ok(())
     }
 
@@ -214,56 +278,13 @@ impl Parser<'_> {
             }
         }
     }
-
-    /// Stores the command read so far. True when it is a shell, which runs its here-document.
-    fn end_command(&mut self) -> Result<bool, TooDeep> {
-        self.end_word();
-        self.role = Role::Argument;
-        let next = Simple {
-            dir: self.now.dir.clone(),
-            ..Simple::default()
-        };
-        let done = std::mem::replace(&mut self.now, next);
-        if done.words.is_empty() && done.sinks.is_empty() {
-            // A line may end after `|`, and a subshell may start there.
-            self.now.piped = done.piped;
-            return Ok(false);
-        }
-        let dir = done.dir.clone();
-        let words = effective(&done.words).to_vec();
-        self.out.push(done);
-        let Some((first, arguments)) = words.split_first() else {
-            return Ok(false);
-        };
-        let head = program(first);
-        let depth = self.depth + 1;
-        if head == "cd" || head == "pushd" {
-            if let Some(to) = arguments.iter().find(|w| !w.starts_with('-')) {
-                self.now.dir = join(&dir, to);
-            }
-        } else if head == "eval" {
-            parse(&arguments.join(" "), &dir, depth, self.out)?;
-        } else if head == "trap" {
-            // It runs its first argument later.
-            parse(
-                arguments.first().map_or("", String::as_str),
-                &dir,
-                depth,
-                self.out,
-            )?;
-        } else if is_shell(&head) {
-            if let Some(script) = shell_script(arguments) {
-                parse(script, &dir, depth, self.out)?;
-            }
-        }
-        Ok(is_shell(&head))
-    }
 }
 
 fn is_descriptor(word: &str) -> bool {
     !word.is_empty() && word.chars().all(|c| c.is_ascii_digit())
 }
 
+mod ending;
 mod redirects;
 mod substitutions;
 #[cfg(test)]

@@ -10,16 +10,20 @@ pub(super) fn name(word: &str) -> &str {
     word.split(invalid).next().unwrap_or_default()
 }
 
-/// Keeps the unmodified value alongside literal trims and substitutions.
-pub(super) fn modified(value: &str, op: &str) -> Option<String> {
-    if let Some(prefix) = op.strip_prefix("##").or_else(|| op.strip_prefix('#')) {
-        return value.strip_prefix(prefix).map(str::to_owned);
-    }
-    if let Some(suffix) = op.strip_prefix("%%").or_else(|| op.strip_prefix('%')) {
-        return value.strip_suffix(suffix).map(str::to_owned);
-    }
-    let (from, to) = op.strip_prefix('/')?.split_once('/')?;
-    (!from.is_empty()).then(|| value.replacen(from, to, 1))
+/// The value after a literal trim or substitution. Unchanged when that text is not in it, or
+/// when it is a pattern.
+pub(super) fn modified(value: &str, op: &str) -> String {
+    let changed = if let Some(prefix) = op.strip_prefix("##").or_else(|| op.strip_prefix('#')) {
+        value.strip_prefix(prefix).map(str::to_owned)
+    } else if let Some(suffix) = op.strip_prefix("%%").or_else(|| op.strip_prefix('%')) {
+        value.strip_suffix(suffix).map(str::to_owned)
+    } else {
+        let parts = op.strip_prefix('/').and_then(|rest| rest.split_once('/'));
+        parts
+            .filter(|(from, _)| !from.is_empty())
+            .map(|(from, to)| value.replacen(from, to, 1))
+    };
+    changed.unwrap_or_else(|| value.to_owned())
 }
 
 /// Wide numeric ranges stay literal so loop counters do not exhaust the path budget.

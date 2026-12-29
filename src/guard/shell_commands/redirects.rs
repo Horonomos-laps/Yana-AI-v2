@@ -2,6 +2,8 @@
 
 use super::{is_descriptor, parse, Parser, Role, TooDeep};
 
+const MAX_ENDLESS: usize = 32;
+
 impl Parser<'_> {
     /// After `>`: also `>>`, `>|`, `>&`, `2>` and `>(command)`.
     pub(super) fn redirect_out(&mut self) -> Result<(), TooDeep> {
@@ -45,6 +47,10 @@ impl Parser<'_> {
 
     pub(super) fn skip_here_docs(&mut self, run_by_shell: bool) -> Result<(), TooDeep> {
         for (end, indented) in std::mem::take(&mut self.here_docs) {
+            // Each search reads the rest of the text, so the same one is not made twice.
+            if self.endless.contains(&(end.clone(), indented)) {
+                continue;
+            }
             let start = self.at;
             let mut ended = false;
             let mut body = String::new();
@@ -66,6 +72,10 @@ impl Parser<'_> {
             if !ended {
                 // Not a here-document after all (`((1<<2))`): what follows are commands.
                 self.at = start;
+                self.endless.push((end, indented));
+                if self.endless.len() > MAX_ENDLESS {
+                    return Err(TooDeep);
+                }
             } else if run_by_shell {
                 parse(&body, &self.now.dir, self.depth + 1, self.out)?;
             }
