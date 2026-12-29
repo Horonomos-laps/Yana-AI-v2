@@ -34,8 +34,11 @@ mod mcp_targets;
 mod portable;
 pub(crate) mod same_name;
 mod self_mod;
+mod shell_commands;
+mod shell_programs;
 mod token_budget;
 mod tool_paths;
+mod write_targets;
 
 use clap::Subcommand;
 use host::Host;
