@@ -28,7 +28,7 @@ fn signed_tail<T: ChainedRecord>(file: &mut File, signer: &Signer) -> Result<Opt
     file.seek(SeekFrom::Start(end - 1))?;
     let mut last = [0];
     file.read_exact(&mut last)?;
-    if last != [b'\n'] {
+    if last != *b"\n" {
         return Ok(None);
     }
     end -= 1;

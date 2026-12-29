@@ -76,7 +76,8 @@ fn the_working_folder_cannot_supply_the_program_an_approval_names() {
         assert_eq!(program, "/usr/bin/git");
         assert_eq!(
             std::env::split_paths(&child_path).collect::<Vec<_>>(),
-            [PathBuf::from("/usr/bin"), "/bin".into()]
+            // On Linux `/bin` is often a link to `/usr/bin`.
+            [PathBuf::from("/usr/bin"), fs::canonicalize("/bin").unwrap()]
         );
         assert_eq!(
             outside_the_folder("./bin/git", root, &policy.home, &path)

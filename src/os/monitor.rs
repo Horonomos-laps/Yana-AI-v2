@@ -80,7 +80,7 @@ fn sample_linux_cpu(mut read: impl FnMut() -> Option<String>, pause: impl FnOnce
     let total = second.0.checked_sub(first.0)?;
     let idle = second.1.checked_sub(first.1)?;
     let busy = total.checked_sub(idle)?;
-    (total > 0).then(|| busy as f64 / total as f64 * 100.0)
+    (total > 0).then_some(busy as f64 / total as f64 * 100.0)
 }
 
 #[cfg(any(test, target_os = "linux"))]
