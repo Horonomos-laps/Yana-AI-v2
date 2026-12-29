@@ -78,6 +78,49 @@ fn a_here_document_is_text_unless_a_shell_reads_it() {
 }
 
 #[test]
+fn an_apostrophe_in_a_here_document_is_no_quote() {
+    for command in [
+        "cat >f <<'E'\ndon't\nE\nb",
+        "a \"$(cat <<'E'\ndon't (x\nE\n)\" && b",
+        "a \"$(cat <<-E\n\tdon't\n\tE\n)\" # it's\nb",
+        "a \"$(cat <<A <<B\nit's\nB\n)\"; b",
+        "a $(cat <<<x) 'q'; b",
+    ] {
+        assert!(!ends_in_a_quote(command), "{command:?}");
+        assert_eq!(shown(command).last().unwrap(), "b", "{command:?}");
+    }
+    for command in ["a 'b", "a \"b", "a \"$(b '\"", "a \\", "a <<E\ndon't"] {
+        assert!(ends_in_a_quote(command), "{command:?}");
+    }
+}
+
+#[test]
+fn only_a_command_that_runs_once_for_certain_is_sure() {
+    let sure = |command: &str| -> Vec<bool> {
+        let found = simple_commands(command).unwrap();
+        found.iter().map(|simple| simple.sure).collect()
+    };
+    assert_eq!(
+        sure("a; b && c; d || e; f"),
+        [true, true, false, true, false, true]
+    );
+    assert_eq!(sure("if a; then b; fi; c"), [false, false, true, true]);
+    assert_eq!(sure("for x in a; do b; done; c"), [true, false, true, true]);
+    assert_eq!(
+        sure("(a); b & c | d\ne"),
+        [false, false, false, false, true]
+    );
+    assert_eq!(sure("f() { a; }; b"), [true, false, true, true]);
+}
+
+#[test]
+fn popd_and_a_dash_go_back() {
+    assert_eq!(shown("pushd a; popd; b").last().unwrap(), "b");
+    assert_eq!(shown("cd a; cd b; cd -; c").last().unwrap(), "[a] c");
+    assert_eq!(shown("cd a; cd; b").last().unwrap(), "[a/~] b");
+}
+
+#[test]
 fn a_cd_moves_the_commands_after_it_until_its_subshell_ends() {
     assert_eq!(
         shown("cd a && b; cd c; d"),
@@ -94,6 +137,10 @@ fn broken_text_still_ends_and_deep_nesting_is_refused() {
     ] {
         assert!(simple_commands(command).is_ok(), "{command}");
     }
+    let endless = |count: usize| -> String { (0..count).map(|n| format!("a <<E{n}\n")).collect() };
+    assert!(simple_commands(&endless(20)).is_ok());
+    assert_eq!(simple_commands(&endless(2000)), Err(TooDeep));
+    assert!(simple_commands(&"a <<E\n".repeat(20_000)).is_ok());
     let deep = format!("{}a{}", "$(".repeat(40), ")".repeat(40));
     assert_eq!(simple_commands(&deep), Err(TooDeep));
 }

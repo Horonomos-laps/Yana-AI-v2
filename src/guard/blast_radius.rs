@@ -20,8 +20,9 @@
 //! own filesystem view) — NOT a kernel sandbox, and does not claim to be. It
 //! closes the "looks innocent, wipes the repo" gap regex structurally cannot.
 
-use super::blast_reach::{matches_hidden_names, protected_target};
+use super::blast_reach::{count_named, matches_hidden_names, protected_target};
 use super::key_paths::command_mentions_signing_key;
+use super::shell_commands::ends_in_a_quote;
 use super::write_targets::write_targets;
 use serde::Deserialize;
 use std::io::Read;
@@ -107,10 +108,8 @@ pub fn cmd_blast_radius() -> i32 {
         return 0;
     }
 
-    // shell-words gives correct operand boundaries through quotes/escapes.
-    // If it can't parse (exotic/garbled command), fail closed: an unparseable
-    // command is one we cannot measure, so we don't pass it.
-    if shell_words::split(&command).is_err() {
+    // Fail closed on a garbled command: one that cannot be parsed cannot be measured.
+    if ends_in_a_quote(&command) {
         return deny_json(
             "Blocked: blast-radius guard could not tokenize this command (unbalanced quotes \
              or escapes). A command that can't be parsed can't be measured — rephrase it.",
@@ -140,7 +139,7 @@ pub fn cmd_blast_radius() -> i32 {
     for target in &targets {
         // 1) Protected-path check — independent of file count. Touching the
         //    safety surface in bulk is blocked even for a single file.
-        if let Some(hit) = protected_target(target, &protected, dots, cap) {
+        if let Some(hit) = protected_target(target, &protected, dots) {
             return deny_json(&format!(
                 "Blocked: command targets a protected path '{hit}'. Bulk write/delete operations \
                  are not allowed inside Yana AI's own safety surface (rules, hooks, gates, .git, \
@@ -178,6 +177,9 @@ pub fn cmd_blast_radius() -> i32 {
 /// A non-existent path counts as 0 (e.g. `rm newfile` that doesn't exist yet
 /// is harmless). A single existing file counts as 1. A directory walks.
 fn count_files(raw: &str, cap: usize) -> usize {
+    if let Some((folder, name)) = raw.rsplit_once("/**/") {
+        return count_named(Path::new(folder), name, cap);
+    }
     // Glob expansion first: `rm build/*.o` -> each match walked.
     if raw.contains('*') || raw.contains('?') || raw.contains('[') {
         if let Ok(paths) = glob::glob(raw) {

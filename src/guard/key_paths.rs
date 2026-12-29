@@ -121,7 +121,12 @@ fn words_reach_state_dir(command: &str) -> bool {
     if command.is_ascii() {
         return false;
     }
-    let words = shell_words::split(command).unwrap_or_default();
+    // An apostrophe in a here-document stops `split`; then the bare words must do.
+    let bare = |_| {
+        let words = command.split_whitespace();
+        words.map(|w| w.replace(['"', '\''], "")).collect()
+    };
+    let words: Vec<String> = shell_words::split(command).unwrap_or_else(bare);
     words.iter().filter(|word| !word.is_ascii()).any(|word| {
         let start = word.find(['/', '~', '$']).unwrap_or(0);
         signing_key_path_hit(word) || signing_key_path_hit(&word[start..])
