@@ -3,14 +3,16 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use anyhow::{bail, Context, Result};
-use yana_guard::model::credential_pool::Secret;
 use yana_guard::provider_catalog::find_provider;
 
 use crate::inside_agent_command;
 use crate::removal_record::{self, RemovalRecord};
+pub(crate) use stored::stored_key;
 
 #[path = "key_store/models.rs"]
 pub(crate) mod models;
+#[path = "key_store/stored.rs"]
+mod stored;
 
 const OPT_OUT_ENV: &str = "YANA_NO_KEY_STORE";
 const ALREADY_STORED_EXIT: u8 = 3;
@@ -250,25 +252,6 @@ fn refuse_extra(extra: &[String]) -> Result<()> {
         bail!("only the provider ID goes on the command line; a key is read from a pipe");
     }
     Ok(())
-}
-
-/// The key a person saved for `provider`, for a request to that provider. `None` when there is
-/// none, stored keys are switched off, or an agent's command asks.
-pub(crate) fn stored_key(provider: &str) -> Result<Option<Secret>> {
-    if inside_agent_command() || std::env::var_os(OPT_OUT_ENV).is_some() {
-        return Ok(None);
-    }
-    stored(provider, &NativeKeyStore)
-}
-
-fn stored(provider: &str, store: &dyn KeyStore) -> Result<Option<Secret>> {
-    let Ok((_, account)) = account_for(provider) else {
-        return Ok(None);
-    };
-    match store.get(account)? {
-        Some(key) => Ok(Some(Secret::new(clean_key(&key)?))),
-        None => Ok(None),
-    }
 }
 
 pub(crate) fn cmd_set(provider: &str, if_absent: bool, extra: &[String]) -> Result<ExitCode> {

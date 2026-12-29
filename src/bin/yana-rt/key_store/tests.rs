@@ -284,13 +284,3 @@ fn a_damaged_removal_record_reads_as_empty_for_status_and_blocks_mutations() {
     assert!(store.changes.borrow().is_empty());
     assert!(store.has_key("OPENAI_API_KEY", b"stored"));
 }
-
-#[test]
-fn a_stored_key_is_found_for_its_provider_only() {
-    let store = Fake::with("OPENAI_API_KEY", " key-1\n");
-    let found = |provider| stored(provider, &store).unwrap();
-    assert_eq!(found("openai").unwrap().expose(), "key-1");
-    for provider in ["groq", "ollama", "9router", "custom"] {
-        assert!(found(provider).is_none(), "{provider}");
-    }
-}
