@@ -16,7 +16,30 @@ pub(super) enum End {
     Background,
 }
 
+const NEVER_CLOSED: usize = 1 << 32;
+
 impl Parser<'_> {
+    /// `for name` may stand on a line of its own, before `in`.
+    pub(super) fn in_loop_head(&self) -> bool {
+        let next: String = self.ahead().take(3).collect();
+        let is_in = next
+            .strip_prefix("in")
+            .is_some_and(|rest| !rest.starts_with(char::is_alphanumeric));
+        self.now.words.len() == 2 && self.now.words[0] == "for" && is_in
+    }
+
+    /// Just after an opening parenthesis: `name()`, but not the empty array `name=()`.
+    pub(super) fn at_a_function(&self) -> bool {
+        let named = self.now.words.last().is_some_and(|w| !w.ends_with('='));
+        named && self.ahead().next() == Some(')')
+    }
+
+    /// The text to come, without the space before it.
+    fn ahead(&self) -> impl Iterator<Item = char> + '_ {
+        let rest = self.text[self.at..].iter().copied();
+        rest.skip_while(|c| c.is_whitespace())
+    }
+
     /// Stores the command read so far. True when it is a shell, which runs its here-document.
     pub(super) fn end_command(&mut self, end: End) -> Result<bool, TooDeep> {
         self.end_word();
@@ -99,12 +122,14 @@ impl Parser<'_> {
         let mut words = words.iter();
         while let Some(word) = words.next() {
             match word.as_str() {
-                "if" | "while" | "until" | "for" | "case" | "select" | "{" => self.blocks += 1,
+                "if" | "while" | "until" | "for" | "select" | "{" => self.blocks += 1,
+                // Its patterns can be any word, also `done)`: nothing after it is certain.
+                "case" => self.blocks += NEVER_CLOSED,
                 "fi" | "done" | "esac" | "}" => self.blocks = self.blocks.saturating_sub(1),
                 "function" => {
                     words.next();
                 }
-                "!" | "then" | "elif" | "else" | "do" => {}
+                "!" | "then" | "elif" | "else" | "do" | "time" | "-p" => {}
                 _ => break,
             }
         }

@@ -3,8 +3,8 @@
 use super::super::shell_commands::Simple;
 use super::super::shell_programs::{effective, join, program};
 use super::options::{
-    edits_in_place, has_letter, has_long, operands, recursive, target_folder, without_values, COPY,
-    INSTALL, RSYNC,
+    edits_in_place, has_letter, has_long, operands, recursive, target_folder, values,
+    without_values, Valued, COPY, INSTALL, RSYNC,
 };
 use super::{find, Below};
 
@@ -63,14 +63,14 @@ pub(super) fn by_program(words: &[String], first: bool) -> Vec<Written> {
         }
         "mv" => moved(arguments, first),
         "cp" => {
-            let mut to = copied(&without_values(arguments, &COPY), first);
+            let mut to = copied_with(arguments, &COPY, first);
             if let Some(to) = &mut to {
                 to.over = recursive(arguments);
             }
             to.into_iter().collect()
         }
         "ln" => {
-            let mut to = copied(&without_values(arguments, &COPY), first);
+            let mut to = copied_with(arguments, &COPY, first);
             if let Some(to) = to.as_mut().filter(|to| to.sources.is_empty()) {
                 // `ln -s ../a` makes `a` here.
                 to.path = inside("", &to.path);
@@ -78,7 +78,7 @@ pub(super) fn by_program(words: &[String], first: bool) -> Vec<Written> {
             to.into_iter().collect()
         }
         "install" => {
-            let to = copied(&without_values(arguments, &INSTALL), first);
+            let to = copied_with(arguments, &INSTALL, first);
             to.into_iter().collect()
         }
         "rsync" => synchronized(arguments, first),
@@ -139,7 +139,7 @@ fn removed(arguments: &[String]) -> Below {
 
 /// The sources leave their place, with everything below them; the destination is written.
 fn moved(arguments: &[String], first: bool) -> Vec<Written> {
-    let destination = copied(&without_values(arguments, &COPY), first);
+    let destination = copied_with(arguments, &COPY, first);
     let sources = destination.as_ref().map(|to| to.sources.clone());
     let mut out: Vec<Written> = each(sources.unwrap_or_default(), first, Below::All).collect();
     out.extend(destination);
@@ -187,6 +187,14 @@ fn copied(arguments: &[String], many: bool) -> Option<Written> {
         below: Below::Untouched,
         over: false,
     })
+}
+
+/// `copied` for options that have a value on one system and none on another: `-S` of `cp` and
+/// `install`. The value may be a source.
+fn copied_with(arguments: &[String], valued: &Valued, many: bool) -> Option<Written> {
+    let mut to = copied(&without_values(arguments, valued), many)?;
+    to.sources.extend(values(arguments, valued));
+    Some(to)
 }
 
 /// Where `source` ends up when it is copied into `folder`. The content of `source/.` lands in

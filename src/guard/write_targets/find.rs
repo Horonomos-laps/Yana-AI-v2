@@ -1,63 +1,102 @@
 //! What `find` deletes or changes.
 
-use super::super::shell_commands::simple_commands;
+use super::super::path_patterns::names;
+use super::super::shell_commands::{simple_commands, Simple};
 use super::super::shell_programs::{effective, is_shell, program, shell_script};
 use super::programs::{by_program, each, Written};
+use super::quiet::only_reads;
 use super::Below;
 
 pub(super) fn paths_written(arguments: &[String]) -> Vec<Written> {
     let counted = deletes(arguments);
+    let roots = search_roots(arguments);
+    let mut out = Vec::new();
+    if runs_the_unknown(arguments) {
+        out.extend(each(roots.clone(), false, Below::Some));
+    }
     // Which files other programs change depends on the tests, so they are not counted.
     if !counted && !runs_a_writer(arguments) {
-        return Vec::new();
-    }
-    let roots = search_roots(arguments);
-    let names = searched_names(arguments);
-    if names.is_empty() {
-        let below = if counted {
-            found(arguments)
-        } else {
-            Below::Some
-        };
-        return each(roots, counted, below).collect();
+        return out;
     }
     // With `-name` only the files of that name are reached, at any depth.
-    let below = if counted { Below::All } else { Below::Some };
-    each(below_roots(&roots, &names), counted, below).collect()
+    let (paths, below) = match (reached_by_name(arguments, &roots), counted) {
+        (Some(paths), true) => (paths, Below::All),
+        (Some(paths), false) => (paths, Below::Some),
+        (None, true) => (roots, found(arguments)),
+        (None, false) => (roots, Below::Some),
+    };
+    out.extend(each(paths, counted, below));
+    out
 }
 
 /// The paths that `find` prints, for the command that reads them.
 pub(super) fn paths_printed(arguments: &[String]) -> Vec<String> {
     let roots = search_roots(arguments);
-    let names = searched_names(arguments);
-    if names.is_empty() {
-        roots
-    } else {
-        below_roots(&roots, &names)
+    reached_by_name(arguments, &roots).unwrap_or(roots)
+}
+
+/// The paths with the names that `-name` asks for: below each root, and the root itself when it
+/// has such a name. `None` when other files may be reached too.
+fn reached_by_name(arguments: &[String], roots: &[String]) -> Option<Vec<String>> {
+    let wanted = searched_names(arguments)?;
+    let mut out = Vec::new();
+    for root in roots {
+        let root = root.trim_end_matches('/');
+        let own = root.rsplit('/').next().unwrap_or(root);
+        if own.contains(['$', '*', '?', '[', '{']) {
+            return None;
+        }
+        if wanted.iter().any(|name| names(name, own, true)) {
+            out.push(root.to_string());
+        }
+        out.extend(wanted.iter().map(|name| format!("{root}/**/{name}")));
     }
+    Some(out)
 }
 
-fn below_roots(roots: &[String], names: &[&String]) -> Vec<String> {
-    let below = |root: &String| {
-        let root = root.trim_end_matches('/').to_string();
-        names.iter().map(move |name| format!("{root}/**/{name}"))
-    };
-    roots.iter().flat_map(below).collect()
-}
-
-/// The values of `-name`, unless a `!` turns one round.
-fn searched_names(arguments: &[String]) -> Vec<&String> {
-    let mut names = Vec::new();
-    for (at, word) in arguments.iter().enumerate() {
-        if matches!(word.as_str(), "-name" | "-iname") {
-            let before = arguments[..at].iter().rev().find(|w| *w != "(");
-            if before.is_some_and(|w| w == "!" || w == "-not") {
-                return Vec::new();
+/// The values of `-name`, if every way through the tests has one before something is done.
+fn searched_names(arguments: &[String]) -> Option<Vec<&String>> {
+    let mut out = Vec::new();
+    let mut named = false;
+    let mut words = arguments.iter().enumerate();
+    while let Some((at, word)) = words.next() {
+        match word.as_str() {
+            "-name" | "-iname" => {
+                let negated = at > 0 && is_not(&arguments[at - 1]);
+                let (_, name) = words.next()?;
+                if !negated {
+                    // A backslash hides a letter from the comparison.
+                    if name.contains('\\') {
+                        return None;
+                    }
+                    out.push(name);
+                    named = true;
+                }
             }
-            names.extend(arguments.get(at + 1));
+            "-o" | "-or" if named => named = false,
+            "-o" | "-or" | "," => return None,
+            "(" if at > 0 && is_not(&arguments[at - 1]) => return None,
+            word if is_action(word) && !named => return None,
+            word if runs(word) => {
+                // The words of the command are no tests.
+                words.find(|(_, w)| *w == ";" || *w == "+")?;
+            }
+            _ => {}
         }
     }
-    names
+    named.then_some(out)
+}
+
+fn is_not(word: &str) -> bool {
+    matches!(word, "!" | "-not")
+}
+
+fn runs(word: &str) -> bool {
+    matches!(word, "-exec" | "-execdir" | "-ok" | "-okdir")
+}
+
+fn is_action(word: &str) -> bool {
+    runs(word) || word == "-delete" || word.starts_with("-print") || word.starts_with("-fprint")
 }
 
 fn deletes(arguments: &[String]) -> bool {
@@ -69,28 +108,48 @@ fn deletes(arguments: &[String]) -> bool {
 
 /// The commands `find` runs: the words after each `-exec`.
 fn executed(arguments: &[String]) -> impl Iterator<Item = &[String]> {
-    let runs = |w: &str| matches!(w, "-exec" | "-execdir" | "-ok" | "-okdir");
-    let starts = arguments.iter().enumerate().filter(move |(_, w)| runs(w));
+    let starts = arguments.iter().enumerate().filter(|(_, w)| runs(w));
     starts.map(|(at, _)| effective(&arguments[at + 1..]))
 }
 
 fn runs_a_writer(arguments: &[String]) -> bool {
     executed(arguments).any(|words| {
+        script_of(words).map_or_else(
+            || writes_what_is_found(words),
+            |script| script.iter().any(names_what_is_found),
+        )
+    })
+}
+
+/// The commands of `sh -c '...'`; none when they cannot be read.
+fn script_of(words: &[String]) -> Option<Vec<Simple>> {
+    let (head, arguments) = words.split_first()?;
+    let text = shell_script(arguments).filter(|_| is_shell(&program(head)))?;
+    simple_commands(text).ok()
+}
+
+/// Does it write to a path made of `$0`, `$1`, `$@` or `{}`, which are the files found?
+fn names_what_is_found(simple: &Simple) -> bool {
+    let written = super::programs::paths_written(simple, false);
+    written.iter().any(|one| one.path.contains(['$', '{']))
+}
+
+/// A shell script can write in many ways. It is harmless when each of its commands only reads,
+/// or copies what is found to a fixed place without going to another folder first.
+fn runs_the_unknown(arguments: &[String]) -> bool {
+    executed(arguments).any(|words| {
         let head = words.first().map(|w| program(w)).unwrap_or_default();
-        if is_shell(&head) {
-            // The files are `$0`, `$1`, `$@` or `{}` in its script.
-            let script = shell_script(&words[1..]).map(|text| simple_commands(text));
-            return match script {
-                Some(Ok(found)) => found.iter().any(|simple| {
-                    let written = super::programs::paths_written(simple, false);
-                    written.iter().any(|one| one.path.contains(['$', '{']))
-                }),
-                Some(Err(_)) => true,
-                None => false,
-            };
-        }
         // Following a `find` run by a `find` could go on without end.
-        head == "find" || writes_what_is_found(words)
+        if !is_shell(&head) {
+            return head == "find";
+        }
+        let copies = |simple: &Simple| {
+            simple.words[..].first().is_some_and(|w| w == "cp") && !names_what_is_found(simple)
+        };
+        script_of(words).is_none_or(|script| {
+            let moves = script.iter().any(|simple| !simple.dir.is_empty());
+            !(script.iter()).all(|simple| only_reads(simple) || (copies(simple) && !moves))
+        })
     })
 }
 
@@ -104,15 +163,22 @@ fn writes_what_is_found(words: &[String]) -> bool {
 
 /// Does `find` take everything below its folders, or only what its tests leave?
 fn found(arguments: &[String]) -> Below {
-    let harmless = |w: &str| {
-        matches!(
-            w,
-            "-H" | "-L" | "-P" | "-E" | "-X" | "-x" | "-type" | "-depth" | "-d" | "-print"
-        ) || matches!(w, "-delete" | "-mindepth")
+    let harmless = |w: &String| {
+        !w.starts_with('-') && w != "!"
+            || is_action(w)
+            || matches!(w.as_str(), "-H" | "-L" | "-P" | "-E" | "-X" | "-x")
+            || matches!(w.as_str(), "-type" | "-depth" | "-d" | "-mindepth")
     };
-    let before = |w: &&String| !matches!(w.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir");
-    let mut tests = arguments.iter().take_while(before);
-    if tests.all(|w| (!w.starts_with('-') && w != "!") || harmless(w)) {
+    // In `-name a -prune -o -type f -delete` the last part takes all other files. A `-path` may
+    // have kept the protected ones out.
+    let by_path = |w: &String| w.contains("path") || w.contains("wholename") || w.contains("regex");
+    let mut parts = arguments.split(|w| w == "-o" || w == "-or");
+    let whole = parts.any(|part| {
+        let tests = part.iter().position(|w| is_action(w));
+        let removes = part.iter().any(|w| w == "-delete" || runs(w));
+        removes && part[..tests.unwrap_or(part.len())].iter().all(harmless)
+    });
+    if whole && !arguments.iter().any(|w| w.starts_with('-') && by_path(w)) {
         Below::All
     } else {
         Below::Some

@@ -2,13 +2,13 @@
 
 use super::{parse, Parser, TooDeep};
 
-/// Stands for what `mktemp` made: it is there, and nothing protected is in it.
+/// Stands for what `mktemp -d` made: it is there, and nothing protected is in it.
 pub const NEW_FOLDER: &str = "/tmp/$()";
 
-/// `mktemp -d; echo .` prints more than the new folder.
+/// Only the plain form. With a template it may fail or make a folder in the project, without
+/// `-d` it makes a file, and with `-u` nothing.
 fn only_mktemp(command: &str) -> bool {
-    let more = [';', '|', '&', '\n', '<', '>', '$', '`'];
-    command.split_whitespace().next() == Some("mktemp") && !command.trim().contains(more)
+    command.split_whitespace().eq(["mktemp", "-d"])
 }
 
 impl Parser<'_> {

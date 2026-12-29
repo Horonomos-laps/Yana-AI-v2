@@ -4,7 +4,7 @@
 use super::*;
 use std::path::Path;
 
-fn project() -> tempfile::TempDir {
+pub(super) fn project() -> tempfile::TempDir {
     let project = tempfile::tempdir().expect("temp dir");
     for file in [
         ".claude/settings.json",
@@ -23,7 +23,7 @@ fn project() -> tempfile::TempDir {
     project
 }
 
-fn assert_blocked(project: &Path, commands: &[&str]) {
+pub(super) fn assert_blocked(project: &Path, commands: &[&str]) {
     for command in commands {
         let (code, out) = run_in(project, &["blast-radius"], &bash(command));
         assert_eq!(code, BLOCK, "{command:?}");
@@ -31,7 +31,7 @@ fn assert_blocked(project: &Path, commands: &[&str]) {
     }
 }
 
-fn assert_allowed(project: &Path, commands: &[&str]) {
+pub(super) fn assert_allowed(project: &Path, commands: &[&str]) {
     for command in commands {
         let (code, out) = run_in(project, &["blast-radius"], &bash(command));
         assert_eq!(code, ALLOW, "{command:?}: {out}");

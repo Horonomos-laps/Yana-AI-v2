@@ -55,19 +55,21 @@ fn piped_words(last: &Simple, before: &[Simple]) -> Vec<String> {
         let Some((head, arguments)) = effective(&simple.words).split_first() else {
             continue;
         };
-        let lists = |letters| has_letter(arguments, letters) || has_long(arguments, "--files");
         let named = match program(head).as_str() {
             "find" => paths_printed(arguments),
-            "echo" | "printf" | "ls" => operands(arguments),
-            // The first operand is what they look for. Without `-l` they print content.
-            "grep" | "egrep" | "fgrep" | "rg" if lists(&['l', 'L']) => {
-                operands(arguments).into_iter().skip(1).collect()
-            }
+            // These print what is in a file, never its name.
+            "cat" | "cut" | "jq" | "sort" | "tr" | "uniq" => continue,
+            "grep" | "egrep" | "fgrep" | "rg" => match searched(arguments) {
+                Some(files) => files,
+                None => continue,
+            },
+            // The first operand is a script.
+            "sed" | "awk" => operands(arguments).into_iter().skip(1).collect(),
             "git" if arguments.first().is_some_and(|w| w == "ls-files") => {
                 let files = operands(&arguments[1..]).into_iter();
                 files.map(|path| tracked(&path)).collect()
             }
-            _ => continue,
+            _ => operands(arguments),
         };
         for word in named {
             // `echo "a b"` and `printf 'a\nb'` give more than one path.
@@ -76,6 +78,24 @@ fn piped_words(last: &Simple, before: &[Simple]) -> Vec<String> {
         }
     }
     out
+}
+
+/// The files `grep` names in its output. `None` when it only prints lines: with `-h`, or from one
+/// file, unless an option asks for the name.
+fn searched(arguments: &[String]) -> Option<Vec<String>> {
+    let mut files = operands(arguments);
+    let given = has_letter(arguments, &['e', 'f'])
+        || has_long(arguments, "--regexp")
+        || has_long(arguments, "--files");
+    if !given && !files.is_empty() {
+        files.remove(0);
+    }
+    let long = arguments.iter().any(|w| w.starts_with("--"));
+    let names = long || has_letter(arguments, &['l', 'L', 'H', 'r', 'R', 'c']);
+    let one = files.len() == 1 && !files[0].contains(['*', '?', '[', '$', '{']);
+    let hides = has_letter(arguments, &['h']) && !long && !has_letter(arguments, &['l', 'L', 'H']);
+    let only_lines = hides || (one && !names);
+    (!only_lines).then_some(files)
 }
 
 /// In `git ls-files '*.md'` a star goes into folders too.

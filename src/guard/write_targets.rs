@@ -10,6 +10,7 @@ use super::shell_expand::{TooMany, Variables};
 use super::shell_programs::{effective, without_keywords};
 use folders::Folders;
 use programs::{paths_written, Written};
+use quiet::{filled, hides_changes};
 
 pub use programs::is_writer;
 
@@ -50,7 +51,7 @@ pub enum Below {
 }
 
 /// More paths than this in one command line are refused, not cut.
-const MAX_PATHS: usize = 4096;
+const MAX_PATHS: usize = 8192;
 
 impl From<TooMany> for TooDeep {
     fn from(_: TooMany) -> Self {
@@ -61,7 +62,9 @@ impl From<TooMany> for TooDeep {
 pub fn write_targets(command: &str) -> Result<Vec<Target>, TooDeep> {
     let mut commands = simple_commands(command)?;
     let mut variables = Variables::new(|name| std::env::var(name).ok());
-    let mut folders = Folders::new();
+    // A function or `source` can change a variable or go to another folder out of sight.
+    let hidden = hides_changes(&commands);
+    let mut folders = Folders::new(hidden);
     let mut out: Vec<Target> = Vec::new();
     let mut paths = 0;
     for index in 0..commands.len() {
@@ -69,11 +72,12 @@ pub fn write_targets(command: &str) -> Result<Vec<Target>, TooDeep> {
         let simple = &commands[index];
         let dirs = folders.enter(simple, &mut variables)?;
         let words = without_keywords(&simple.words);
-        if simple.sure {
+        if simple.sure && !hidden {
             variables.note_sure(words)?;
         } else {
             variables.note(words)?;
         }
+        filled(simple).iter().for_each(|var| variables.loosen(var));
         let mut written = paths_written(simple, index == 0);
         written.extend(from_variable(simple, &variables)?);
         written.extend(piped::paths_written(&commands[..=index])?);
@@ -129,5 +133,6 @@ mod options;
 mod piped;
 mod places;
 mod programs;
+mod quiet;
 #[cfg(test)]
 mod tests;

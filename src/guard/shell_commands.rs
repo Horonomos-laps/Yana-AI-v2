@@ -22,6 +22,8 @@ pub struct Simple {
     pub after: After,
     /// Does it surely run, exactly once, before the commands after it?
     pub sure: bool,
+    /// Is it the name in front of a function body, `name() { ... }`?
+    pub defines: bool,
 }
 
 /// When does a command run, seen from the one before it?
@@ -167,6 +169,8 @@ impl<'a> Parser<'a> {
                     self.end_command(End::Sequence)?;
                 }
                 '(' => {
+                    self.end_word();
+                    self.now.defines = self.at_a_function();
                     self.end_command(End::Sequence)?;
                     self.outer_dirs.push(self.now.dir.clone());
                 }
@@ -183,11 +187,6 @@ impl<'a> Parser<'a> {
         }
         self.end_command(End::Sequence)?;
         Ok(())
-    }
-
-    /// `for name` may stand on a line of its own, before `in`.
-    fn in_loop_head(&self) -> bool {
-        self.now.words.len() == 2 && self.now.words[0] == "for"
     }
 
     fn peek(&self) -> Option<char> {
