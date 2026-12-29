@@ -78,6 +78,13 @@ pub(super) fn without_values(arguments: &[String], valued: &Valued) -> Vec<Strin
     out
 }
 
+/// The values that `without_values` leaves out.
+pub(super) fn values(arguments: &[String], valued: &Valued) -> Vec<String> {
+    let mut kept = without_values(arguments, valued).into_iter().peekable();
+    let dropped = |word: &&String| kept.next_if(|next| next == *word).is_none();
+    arguments.iter().filter(dropped).cloned().collect()
+}
+
 /// The letters of `-abc`.
 fn short(word: &str) -> Option<&str> {
     word.strip_prefix('-').filter(|rest| !rest.starts_with('-'))

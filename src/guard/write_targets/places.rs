@@ -14,50 +14,20 @@ pub(super) fn target(
     folders: &Folders,
 ) -> Result<Target, TooDeep> {
     let mut readings = path_readings(&written.path, variables)?;
-    let itself = |path: &String, from: Option<String>, below| Place {
-        path: path.clone(),
-        below,
-        from,
-    };
-    let mut found: Vec<Place> = Vec::new();
-    for path in &readings {
-        found.push(itself(path, None, written.below));
-    }
-    for source in &written.sources {
-        for source in path_readings(source, variables)? {
-            for folder in &readings {
-                match content_of(&source) {
-                    Some(from) if written.over => {
-                        found.push(itself(folder, Some(from.to_string()), Below::Some));
-                    }
-                    _ => {}
-                }
-                if !source.ends_with("/*") && source != "*" {
-                    let new = inside(folder, &source);
-                    let below = if written.over {
-                        Below::Some
-                    } else {
-                        Below::Untouched
-                    };
-                    found.push(itself(&new, Some(source.clone()), below));
-                }
-            }
-            if found.len() > MAX_PATHS {
-                return Err(TooDeep);
-            }
-        }
-    }
+    let mut found = reached(&written, &readings, variables, folders.changed)?;
     // A variable without a known value may be empty, but `rm -r "$F"` is not written to mean the
     // current folder.
     found.retain(|place| !place.path.is_empty() || written.path.is_empty());
     let mut also: Vec<String> = found.iter().map(|place| place.path.clone()).collect();
     if folders.doubt {
-        for dir in &folders.visited {
+        for dir in folders.earlier() {
             also.extend(found.iter().map(|place| join(dir, &place.path)));
         }
     }
+    let more = |dir: &&str| folders.failed && !dirs.iter().any(|known| known == dir);
+    let earlier = folders.earlier().filter(more);
     let mut places = Vec::new();
-    for dir in dirs {
+    for dir in dirs.iter().map(String::as_str).chain(earlier) {
         places.extend(found.iter().map(|place| Place {
             path: join(dir, &place.path),
             below: place.below,
@@ -73,6 +43,49 @@ pub(super) fn target(
         elsewhere,
         counted,
     })
+}
+
+/// The paths themselves, and what the sources become in them.
+fn reached(
+    written: &Written,
+    readings: &[String],
+    variables: &Variables,
+    changed: bool,
+) -> Result<Vec<Place>, TooDeep> {
+    let itself = |path: &String, from: Option<String>, below| Place {
+        path: path.clone(),
+        below,
+        from,
+    };
+    // What the source holds counts only while nothing can have changed it.
+    let from = |source: &str| (!changed).then(|| source.to_string());
+    let below = if written.over {
+        Below::Some
+    } else {
+        Below::Untouched
+    };
+    let mut found: Vec<Place> = Vec::new();
+    for path in readings {
+        found.push(itself(path, None, written.below));
+    }
+    for source in &written.sources {
+        for source in path_readings(source, variables)? {
+            let all = source.ends_with("/*") || source == "*";
+            let content = content_of(&source).filter(|_| written.over || (all && !changed));
+            for folder in readings {
+                if let Some(content) = content {
+                    found.push(itself(folder, from(content), Below::Some));
+                }
+                if !all || changed {
+                    found.push(itself(&inside(folder, &source), from(&source), below));
+                }
+            }
+            if found.len() > MAX_PATHS {
+                return Err(TooDeep);
+            }
+        }
+    }
+    Ok(found)
 }
 
 /// The folder whose content is copied by `folder/.`, `folder/` or `folder/*`.

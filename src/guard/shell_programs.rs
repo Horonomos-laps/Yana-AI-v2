@@ -65,13 +65,28 @@ fn wrapped_at(wrapper: &str, words: &[String]) -> usize {
             value_next = may_take_a_value(wrapper, word);
         } else if is_assignment(word) || word.starts_with(|c: char| c.is_ascii_digit()) {
             value_next = false;
-        } else if !value_next || is_known(&program(word)) {
+        } else if is_known(&program(word)) {
             return at;
+        } else if !value_next {
+            return at + behind(&words[at..]);
         } else {
             value_next = false;
         }
     }
     0
+}
+
+/// Programs with an `install` of their own.
+const INSTALLERS: [&str; 20] = [
+    "pip", "pip3", "pipx", "uv", "poetry", "python", "python3", "npm", "pnpm", "yarn", "bun",
+    "cargo", "go", "gem", "bundle", "brew", "apt", "apt-get", "dnf", "make",
+];
+
+/// An unknown program may start the next one it names: `time arch -arm64 rm`.
+fn behind(words: &[String]) -> usize {
+    let installs = INSTALLERS.contains(&program(&words[0]).as_str());
+    let known = |w: &String| is_known(&program(w)) && !(installs && program(w) == "install");
+    words.iter().position(known).unwrap_or(0)
 }
 
 /// When in doubt yes: then the next word is only taken for a program when the guard knows it.
