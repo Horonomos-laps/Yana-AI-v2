@@ -3,8 +3,21 @@ use std::path::Path;
 use super::test_store::Fake;
 use super::*;
 
-fn save(provider: &str, mut input: &[u8], store: &Fake, file: &Path) -> Result<u8> {
-    set(provider, false, false, &mut input, store, || {
+#[path = "tests/transactions.rs"]
+mod transactions;
+
+fn save(provider: &str, input: &[u8], store: &Fake, file: &Path) -> Result<u8> {
+    save_key(provider, false, input, store, file)
+}
+
+fn save_key(
+    provider: &str,
+    if_absent: bool,
+    mut input: &[u8],
+    store: &Fake,
+    file: &Path,
+) -> Result<u8> {
+    set(provider, if_absent, false, &mut input, store, || {
         Some(file.to_path_buf())
     })
 }
@@ -15,7 +28,7 @@ fn saving_trims_the_final_newline_and_removing_is_repeatable() {
     let file = removal_record::path(dir.path());
     let store = Fake::default();
     assert_eq!(save("groq", b"  gsk-test\r\n", &store, &file).unwrap(), 0);
-    assert_eq!(store.items.borrow()["GROQ_API_KEY"], "gsk-test");
+    assert!(store.has_key("GROQ_API_KEY", b"gsk-test"));
     for _ in 0..2 {
         remove("groq", false, &store, || Some(file.clone())).unwrap();
     }
@@ -42,9 +55,15 @@ fn real_keychain_round_trip() {
     let account = format!("YANA_SELFTEST_ACCOUNT_{}", uuid::Uuid::new_v4());
     let store = NativeKeyStore;
     assert!(store.add(&account, "made-up-value").unwrap());
+    let added = store.get(&account);
     let duplicate = store.add(&account, "another-made-up-value");
+    let replaced = store.set(&account, b"replacement-value");
+    let updated = store.get(&account);
     store.remove(&account).unwrap();
+    assert!(added.unwrap().as_deref() == Some(&b"made-up-value"[..]));
     assert!(!duplicate.unwrap());
+    replaced.unwrap();
+    assert!(updated.unwrap().as_deref() == Some(&b"replacement-value"[..]));
 }
 
 #[test]
@@ -156,52 +175,52 @@ fn saving_replaces_the_old_item_instead_of_updating_it() {
         *store.changes.borrow(),
         ["remove OPENAI_API_KEY", "set OPENAI_API_KEY"]
     );
+    assert_eq!(store.reads.get(), 1);
     store.changes.borrow_mut().clear();
     assert!(save("openai", b"two words", &store, &file).is_err());
     assert!(store.changes.borrow().is_empty());
 }
 
 #[test]
-fn a_failed_replacement_leaves_the_old_item_removed() {
+fn a_failed_replacement_reports_when_the_old_item_cannot_be_restored() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = removal_record::path(dir.path());
     let store = Fake {
         fail_set: true,
         ..Fake::with("OPENAI_API_KEY", "old")
     };
-    let error = set(
-        "openai",
-        false,
-        false,
-        &mut &b"new"[..],
-        &store,
-        || unreachable!(),
-    )
-    .unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "the earlier key was removed, so enter the key again"
-    );
+    let error = save("openai", b"new", &store, &file).unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("The key is gone and must be entered again"));
+    assert_eq!(error.root_cause().to_string(), "save blocked");
+    assert_eq!(store.reads.get(), 1);
+    assert_eq!(store.changes.borrow().len(), 3);
     assert!(store.items.borrow().is_empty());
+    assert!(!file.exists());
 }
 
 #[test]
 fn saving_only_if_absent_exits_three_and_leaves_key_and_record_alone() {
     let dir = tempfile::tempdir().unwrap();
     let file = removal_record::path(dir.path());
-    let store = Fake::with("OPENAI_API_KEY", "newer");
-    removal_record::note(Some(&file), "OPENAI_API_KEY", true).unwrap();
-    removal_record::note(Some(&file), "GROQ_API_KEY", true).unwrap();
-    let save_if_absent = |provider, mut input: &[u8]| {
-        set(provider, true, false, &mut input, &store, || {
-            Some(file.clone())
-        })
+    let store = Fake {
+        fail_get: true,
+        ..Fake::with("OPENAI_API_KEY", "newer")
     };
+    let mut record = RemovalRecord::open(Some(file.clone())).unwrap();
+    record.note("OPENAI_API_KEY", true).unwrap();
+    record.note("GROQ_API_KEY", true).unwrap();
+    drop(record);
+    let save_if_absent = |provider, input: &[u8]| save_key(provider, true, input, &store, &file);
     assert_eq!(save_if_absent("openai", b"older").unwrap(), 3);
-    assert_eq!(store.items.borrow()["OPENAI_API_KEY"], "newer");
+    assert!(store.has_key("OPENAI_API_KEY", b"newer"));
     assert!(store.changes.borrow().is_empty());
     assert!(removal_record::read(&file).contains("OPENAI_API_KEY"));
     assert_eq!(save_if_absent("groq", b"first\n").unwrap(), 0);
-    assert_eq!(store.items.borrow()["GROQ_API_KEY"], "first");
+    assert!(store.has_key("GROQ_API_KEY", b"first"));
     assert!(!removal_record::read(&file).contains("GROQ_API_KEY"));
+    assert_eq!(store.reads.get(), 0);
 }
 
 #[test]
@@ -234,32 +253,34 @@ fn a_removal_is_remembered_until_a_key_is_saved_again() {
 }
 
 #[test]
-fn a_damaged_removal_record_reads_as_empty_and_is_rewritten() {
+fn a_damaged_removal_record_reads_as_empty_for_status_and_blocks_mutations() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("removed.json");
-    for bad in [&b""[..], b"{", b"{\"a\":1}", b"\xff\xfe"] {
+    let store = Fake::with("OPENAI_API_KEY", "stored");
+    for bad in [
+        &b""[..],
+        b"{",
+        b"{\"a\":1}",
+        b"[false]",
+        b"\"fake-corrupt-secret\"",
+        b"\xff\xfe",
+    ] {
         std::fs::write(&file, bad).unwrap();
         assert!(removal_record::read(&file).is_empty());
+        let errors = [
+            save("openai", b"key", &store, &file).unwrap_err(),
+            save_key("openai", true, b"key", &store, &file).unwrap_err(),
+            remove("openai", false, &store, || Some(file.clone())).unwrap_err(),
+        ];
+        for error in errors {
+            let message = error.to_string();
+            assert!(message.contains(&file.display().to_string()));
+            assert!(message.contains("Move it aside and retry"));
+            assert!(!format!("{error:#}").contains("fake-corrupt-secret"));
+        }
+        assert!(std::fs::read(&file).unwrap() == bad);
     }
-    remove("openai", false, &Fake::default(), || Some(file.clone())).unwrap();
-    assert_eq!(removal_record::read(&file).len(), 1);
-}
-
-#[test]
-fn record_errors_follow_the_store_change() {
-    let store = Fake::default();
-    let save_error = set("openai", false, false, &mut &b"key"[..], &store, || None).unwrap_err();
-    assert_eq!(
-        save_error.to_string(),
-        "the key was saved, but the removal record was not updated"
-    );
-    assert_eq!(save_error.root_cause().to_string(), "HOME is not set");
-    assert!(store.items.borrow().contains_key("OPENAI_API_KEY"));
-    let remove_error = remove("openai", false, &store, || None).unwrap_err();
-    assert_eq!(
-        remove_error.to_string(),
-        "the key was removed, but the removal was not recorded"
-    );
-    assert_eq!(remove_error.root_cause().to_string(), "HOME is not set");
-    assert!(store.items.borrow().is_empty());
+    assert_eq!(store.reads.get(), 0);
+    assert!(store.changes.borrow().is_empty());
+    assert!(store.has_key("OPENAI_API_KEY", b"stored"));
 }

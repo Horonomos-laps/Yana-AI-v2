@@ -115,5 +115,11 @@ fn set_refuses_terminal_input_before_other_checks() {
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(2));
-    assert!(stderr(&output).starts_with("[os] pipe the key into this command"));
+    // Where keys cannot be stored, that is said first: piping the key would not help.
+    let expected = if cfg!(target_os = "macos") {
+        "[os] pipe the key into this command"
+    } else {
+        "[os] storing keys is only available on macOS"
+    };
+    assert!(stderr(&output).starts_with(expected));
 }

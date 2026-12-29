@@ -159,3 +159,13 @@ fn aliases_use_the_catalog_account_and_clean_the_stored_key() {
         "a key can only hold printable ASCII characters, with no spaces or line breaks"
     );
 }
+
+#[test]
+fn a_stored_key_must_be_text_before_requesting_models() {
+    let store = Fake::with_bytes("OPENAI_API_KEY", b"fake-non-text-value\xff");
+    let error = list("openai", false, &store, |_, _, _| unreachable!()).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "the stored key for OPENAI_API_KEY is not text"
+    );
+}

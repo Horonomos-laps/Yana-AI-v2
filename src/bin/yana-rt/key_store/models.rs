@@ -145,7 +145,10 @@ fn list(
     let Some(key) = store.get(account)? else {
         bail!("no key is stored for '{provider}'");
     };
-    fetch_list(url, auth, clean_key(&key)?)
+    let Ok(key) = std::str::from_utf8(&key) else {
+        bail!("the stored key for {account} is not text");
+    };
+    fetch_list(url, auth, clean_key(key)?)
 }
 
 pub(crate) fn cmd_models(provider: &str, extra: &[String]) -> Result<()> {
