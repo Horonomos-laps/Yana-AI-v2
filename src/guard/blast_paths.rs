@@ -30,7 +30,7 @@ use std::path::{Component, Path, PathBuf};
 /// to the raw-absolute-path comparison, which a relative protected prefix
 /// like "core/rules" can never match. $PWD is what the shell's `cd` set it
 /// to, unresolved — the same logical form a typed command path would use.
-fn repo_root() -> PathBuf {
+pub(super) fn repo_root() -> PathBuf {
     std::env::var("YANA_REPO_ROOT")
         .or_else(|_| std::env::var("CLAUDE_PROJECT_DIR"))
         .or_else(|_| std::env::var("PWD"))
@@ -47,7 +47,7 @@ fn repo_root() -> PathBuf {
 /// relative one. An absolute path that is NOT under the repo root is returned
 /// as-is (still absolute), so something like `/etc/passwd` won't silently be
 /// treated as repo-relative.
-fn repo_relative(raw: &str) -> String {
+pub(super) fn repo_relative(raw: &str) -> String {
     let path = lexical_fold(Path::new(raw));
 
     if path.is_absolute() {
@@ -71,7 +71,7 @@ fn repo_relative(raw: &str) -> String {
 /// Lexically normalize `.` and `..` without touching the filesystem, so
 /// `core/../core/rules` collapses to `core/rules`. Does not resolve symlinks
 /// (we want a string-level guard that doesn't depend on what exists on disk).
-fn lexical_fold(p: &Path) -> PathBuf {
+pub(super) fn lexical_fold(p: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for c in p.components() {
         match c {

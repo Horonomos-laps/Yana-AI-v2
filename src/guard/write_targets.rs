@@ -1,58 +1,176 @@
 //! Which files a shell command writes or deletes, in every command of the line.
 //!
 //! Over-collecting is fine (it costs a comparison), but the program anchors it: a read-only
-//! `grep -r .` has no targets. Programs that write in ways of their own (`python -c`, `curl -o`,
-//! `git checkout`) are not covered, nor are paths built from variables or globs.
+//! `grep -r .` has no targets. Variables, braces and the input of `xargs` are followed as far as
+//! the line itself shows them. Programs that write in ways of their own (`python -c`, `curl -o`,
+//! `git checkout`) are not covered, nor are paths that only exist at run time (`$(...)`, `read`).
 
 use super::shell_commands::{simple_commands, Simple, TooDeep};
-use super::shell_programs::{effective, join, program};
+use super::shell_expand::{TooMany, Variables};
+use super::shell_programs::{effective, join, program, without_keywords};
+use programs::{inside, operands, paths_written, Written};
+
+pub use programs::is_writer;
 
 /// A path a command writes to.
 #[derive(Debug, PartialEq)]
 pub struct Target {
     /// As written in the command.
     pub path: String,
-    /// Other paths the same write can reach: below a folder a `cd` went to, or the new file
-    /// when `path` is a folder that something is copied into.
+    /// Other paths the same write can reach: other readings of a variable, below a folder a `cd`
+    /// went to, or the new file when `path` is a folder that something is copied into.
     pub also: Vec<String>,
+    /// Every reading, below the folder the command really runs in, and what happens there.
+    pub places: Vec<(String, Below)>,
     /// The path whose files count against the limit, for commands that can hit many.
     pub counted: Option<String>,
 }
 
-const WRITERS: [&str; 16] = [
-    "rm", "unlink", "shred", "truncate", "mv", "dd", "cp", "rsync", "install", "ln", "tee", "sed",
-    "gsed", "perl", "find", "git",
-];
+/// What a command does to the files below a folder it names.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Below {
+    Untouched,
+    /// Some of them are written or deleted. For the project folder itself this says too little:
+    /// `cp -r dist/. .` and `find . -name x -delete` are ordinary commands.
+    Some,
+    /// All of them are gone from their place.
+    All,
+}
 
-pub fn is_writer(program: &str) -> bool {
-    WRITERS.contains(&program)
+/// More paths than this in one command line are refused, not cut.
+const MAX_PATHS: usize = 4096;
+
+impl From<TooMany> for TooDeep {
+    fn from(_: TooMany) -> Self {
+        TooDeep
+    }
 }
 
 pub fn write_targets(command: &str) -> Result<Vec<Target>, TooDeep> {
-    let commands = simple_commands(command)?;
+    let mut commands = simple_commands(command)?;
+    let mut variables = Variables::new(|name| std::env::var(name).ok());
     // A `cd` may fail or end with its subshell, so a path is checked below each folder so far.
     let mut dirs: Vec<String> = Vec::new();
-    let mut out = Vec::new();
-    for (index, simple) in commands.iter().enumerate() {
+    let mut out: Vec<Target> = Vec::new();
+    let mut paths = 0;
+    for index in 0..commands.len() {
+        commands[index].words = split_braces(&commands[index].words, &variables)?;
+        let simple = &commands[index];
+        variables.note(without_keywords(&simple.words))?;
         for dir in cd_folders(simple) {
-            if !dirs.contains(&dir) {
-                dirs.push(dir);
+            for dir in variables.readings(&dir)? {
+                if !dir.is_empty() && !dirs.contains(&dir) {
+                    dirs.push(dir);
+                }
             }
         }
-        for written in paths_written(simple, index == 0) {
-            let mut also = written.new_files;
-            let below: Vec<String> = std::iter::once(&written.path)
-                .chain(&also)
-                .flat_map(|path| dirs.iter().map(|dir| join(dir, path)))
-                .collect();
-            also.extend(below);
-            let counted = written.many.then(|| join(&simple.dir, &written.path));
-            out.push(Target {
-                path: written.path,
-                also,
-                counted,
-            });
+        let mut written = paths_written(simple, index == 0);
+        written.extend(from_variable(simple, &variables)?);
+        written.extend(piped::paths_written(&commands[..=index])?);
+        for one in written {
+            let target = target(one, simple, &variables, &dirs)?;
+            paths += target.also.len() + target.places.len();
+            if paths > MAX_PATHS {
+                return Err(TooDeep);
+            }
+            out.push(target);
         }
+    }
+    Ok(out)
+}
+
+fn target(
+    written: Written,
+    simple: &Simple,
+    variables: &Variables,
+    dirs: &[String],
+) -> Result<Target, TooDeep> {
+    let folders = path_readings(&written.path, variables)?;
+    let mut found: Vec<(String, Below)> = folders
+        .iter()
+        .map(|folder| (folder.clone(), written.below))
+        .collect();
+    for source in &written.sources {
+        for source in path_readings(source, variables)? {
+            found.extend(
+                folders
+                    .iter()
+                    .map(|folder| (inside(folder, &source), written.below_new)),
+            );
+            if found.len() > MAX_PATHS {
+                return Err(TooDeep);
+            }
+        }
+    }
+    let mut places = Vec::new();
+    // A variable without a known value may be empty, but `rm -r "$F"` and `cd "$D"` are not
+    // written to mean the current folder.
+    let unknown = |written: &str, reading: &str| reading.is_empty() && !written.is_empty();
+    found.retain(|(path, _)| !unknown(&written.path, path));
+    for dir in variables.readings(&simple.dir)? {
+        if unknown(&simple.dir, &dir) {
+            continue;
+        }
+        places.extend(found.iter().map(|(path, below)| (join(&dir, path), *below)));
+    }
+    let elsewhere = found
+        .iter()
+        .flat_map(|(path, _)| dirs.iter().map(move |dir| join(dir, path)));
+    let readings = found.iter().skip(1).map(|(path, _)| path.clone());
+    let also = readings.chain(elsewhere).collect();
+    let counted = written.many.then(|| join(&simple.dir, &written.path));
+    Ok(Target {
+        path: written.path,
+        also,
+        places,
+        counted,
+    })
+}
+
+/// `R="rm -r"; $R folder`: the program itself comes from a variable.
+fn from_variable(simple: &Simple, variables: &Variables) -> Result<Vec<Written>, TooDeep> {
+    let mut out = Vec::new();
+    if let Some((head, arguments)) = effective(&simple.words).split_first() {
+        if head.starts_with('$') {
+            for reading in variables.readings(head)? {
+                let mut words: Vec<String> = reading.split_whitespace().map(String::from).collect();
+                words.extend_from_slice(arguments);
+                out.extend(programs::by_program(effective(&words), false));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The readings of a path, and the parts of a reading that a shell would split at spaces:
+/// `F="a b"; rm $F` removes two files.
+fn path_readings(path: &str, variables: &Variables) -> Result<Vec<String>, TooDeep> {
+    let mut all = variables.readings(path)?;
+    let parts: Vec<String> = all
+        .iter()
+        .skip(1)
+        .filter(|reading| reading.contains(char::is_whitespace))
+        .flat_map(|reading| reading.split_whitespace())
+        .map(String::from)
+        .collect();
+    all.extend(parts);
+    Ok(all)
+}
+
+/// `cp f{,.bak}` has two operands, and only the second one is written. Words with a variable
+/// are left whole: which part comes from it is not known yet.
+fn split_braces(words: &[String], variables: &Variables) -> Result<Vec<String>, TooDeep> {
+    let mut out = Vec::new();
+    for word in words {
+        if !word.contains('{') || word.contains(['$', ' ']) {
+            out.push(word.clone());
+            continue;
+        }
+        let mut readings = variables.readings(word)?;
+        if readings.len() > 1 {
+            readings.remove(0);
+        }
+        out.append(&mut readings);
     }
     Ok(out)
 }
@@ -69,131 +187,7 @@ fn cd_folders(simple: &Simple) -> Vec<String> {
     dirs
 }
 
-struct Written {
-    path: String,
-    /// What appears inside when `path` is a folder.
-    new_files: Vec<String>,
-    /// Do the files below `path` count against the limit?
-    many: bool,
-}
-
-fn each(paths: Vec<String>, many: bool) -> impl Iterator<Item = Written> {
-    paths.into_iter().map(move |path| Written {
-        path,
-        new_files: Vec::new(),
-        many,
-    })
-}
-
-/// Copies and moves are counted only in the first command, as before this looked further:
-/// `cd app && cp a src/` replaces one file, however many `src` holds.
-fn paths_written(simple: &Simple, first: bool) -> Vec<Written> {
-    let mut out: Vec<Written> = each(simple.sinks.clone(), true).collect();
-    let Some((head, arguments)) = effective(&simple.words).split_first() else {
-        return out;
-    };
-    match program(head).as_str() {
-        "rm" | "unlink" | "shred" | "truncate" | "tee" => {
-            out.extend(each(operands(arguments), true));
-        }
-        "dd" => {
-            let files = arguments.iter().filter_map(|w| w.strip_prefix("of="));
-            out.extend(each(files.map(String::from).collect(), true));
-        }
-        "mv" => {
-            out.extend(each(operands(arguments), first));
-            out.extend(copied(arguments, first));
-        }
-        "cp" | "rsync" | "install" | "ln" => out.extend(copied(arguments, first)),
-        "sed" | "gsed" | "perl" if edits_in_place(arguments) => {
-            out.extend(each(operands(arguments), true));
-        }
-        "find" if deletes(arguments) => out.extend(each(search_roots(arguments), true)),
-        // `git clean` deletes untracked files across the worktree.
-        "git" if arguments.first().is_some_and(|w| w == "clean") => {
-            out.extend(each(vec![".".to_string()], true));
-        }
-        _ => {}
-    }
-    out
-}
-
-fn operands(arguments: &[String]) -> Vec<String> {
-    let paths = arguments.iter().filter(|w| !w.starts_with('-'));
-    paths.cloned().collect()
-}
-
-/// The destination: the last operand, or the folder given with `-t`. The new files are listed
-/// too, because `cp x/settings.json .claude/` names only the folder.
-fn copied(arguments: &[String], many: bool) -> Option<Written> {
-    let mut sources = operands(arguments);
-    let path = match target_folder(arguments) {
-        Some(folder) => folder,
-        None => sources.pop()?,
-    };
-    let inside = |source: &String| {
-        let trimmed = source.trim_end_matches('/');
-        join(&path, trimmed.rsplit('/').next().unwrap_or(trimmed))
-    };
-    let new_files = sources.iter().map(inside).collect();
-    Some(Written {
-        path,
-        new_files,
-        many,
-    })
-}
-
-/// `-t folder`, `--target-directory folder` or `--target-directory=folder`.
-fn target_folder(arguments: &[String]) -> Option<String> {
-    let glued = |w: &String| w.strip_prefix("--target-directory=").map(String::from);
-    if let Some(folder) = arguments.iter().find_map(glued) {
-        return Some(folder);
-    }
-    let flag = arguments
-        .iter()
-        .position(|w| w == "-t" || w == "--target-directory")?;
-    arguments.get(flag + 1).cloned()
-}
-
-/// `-i`, `-i.bak`, `-pi`, `--in-place`: but not an `i` in the value of another option.
-fn edits_in_place(arguments: &[String]) -> bool {
-    arguments.iter().any(|word| {
-        if word.starts_with("--") {
-            return word.starts_with("--in-place");
-        }
-        word.strip_prefix('-').is_some_and(|letters| {
-            letters
-                .chars()
-                .take_while(|c| !matches!(c, 'e' | 'f' | 'I' | 'M' | 'm'))
-                .any(|c| c == 'i')
-        })
-    })
-}
-
-fn deletes(arguments: &[String]) -> bool {
-    let runs = |w: &str| matches!(w, "-exec" | "-execdir" | "-ok" | "-okdir");
-    let removes = |w: &str| matches!(program(w).as_str(), "rm" | "unlink" | "shred" | "truncate");
-    arguments.iter().any(|w| w == "-delete")
-        || arguments
-            .windows(2)
-            .any(|pair| runs(&pair[0]) && removes(&pair[1]))
-}
-
-/// The folders `find` starts in: the operands before its first test.
-fn search_roots(arguments: &[String]) -> Vec<String> {
-    let option = |w: &&String| matches!(w.as_str(), "-H" | "-L" | "-P" | "-E" | "-X" | "-x");
-    let roots: Vec<String> = arguments
-        .iter()
-        .skip_while(option)
-        .take_while(|w| !w.starts_with('-') && !matches!(w.as_str(), "(" | "!"))
-        .cloned()
-        .collect();
-    if roots.is_empty() {
-        vec![".".to_string()]
-    } else {
-        roots
-    }
-}
-
+mod piped;
+mod programs;
 #[cfg(test)]
 mod tests;

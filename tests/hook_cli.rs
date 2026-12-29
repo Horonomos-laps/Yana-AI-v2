@@ -4,6 +4,8 @@
 use std::io::Write;
 use std::process::{Command, Stdio};
 
+#[path = "hook_cli/shell_folders.rs"]
+mod shell_folders;
 #[path = "hook_cli/shell_writes.rs"]
 mod shell_writes;
 

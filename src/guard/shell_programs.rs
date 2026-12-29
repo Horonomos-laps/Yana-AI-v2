@@ -43,6 +43,9 @@ pub fn effective(words: &[String]) -> &[String] {
     while let Some((first, after)) = rest.split_first() {
         if KEYWORDS.contains(&first.as_str()) || is_assignment(first) {
             rest = after;
+        } else if first == "function" {
+            // `function name { command`
+            rest = after.get(1..).unwrap_or(&[]);
         } else if WRAPPERS.contains(&program(first).as_str()) {
             // An option's value (`-u me`, `timeout 5`) must not pass for the program.
             let known = after.iter().position(|w| is_known(&program(w)));
@@ -52,6 +55,12 @@ pub fn effective(words: &[String]) -> &[String] {
         }
     }
     rest
+}
+
+/// The words after `if`, `then`, `{` and the like.
+pub fn without_keywords(words: &[String]) -> &[String] {
+    let keywords = |word: &&String| KEYWORDS.contains(&word.as_str());
+    &words[words.iter().take_while(keywords).count()..]
 }
 
 fn is_known(program: &str) -> bool {

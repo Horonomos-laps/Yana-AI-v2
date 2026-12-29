@@ -25,16 +25,19 @@
 
 mod blast_paths;
 mod blast_radius;
+mod blast_reach;
 mod destructive;
 mod entry_point_check;
 mod host;
 pub(crate) mod key_paths;
 pub mod lock;
 mod mcp_targets;
+mod path_patterns;
 mod portable;
 pub(crate) mod same_name;
 mod self_mod;
 mod shell_commands;
+mod shell_expand;
 mod shell_programs;
 mod token_budget;
 mod tool_paths;

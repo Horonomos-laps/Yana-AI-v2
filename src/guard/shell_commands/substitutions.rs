@@ -23,9 +23,15 @@ impl Parser<'_> {
         self.nested(&inner)
     }
 
-    /// The output of the inner commands is unknown, so `$()` stands for it in the word.
+    /// The output of the inner commands is unknown, so `$()` stands for it in the word. Only
+    /// `$(pwd)` is as good as a variable.
     pub(super) fn nested(&mut self, inner: &str) -> Result<(), TooDeep> {
-        "$()".chars().for_each(|c| self.push(c));
+        let output = if inner.trim() == "pwd" {
+            "${PWD}"
+        } else {
+            "$()"
+        };
+        output.chars().for_each(|c| self.push(c));
         parse(inner, &self.now.dir, self.depth + 1, self.out)
     }
 }
