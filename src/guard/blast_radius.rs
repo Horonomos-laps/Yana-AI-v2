@@ -20,9 +20,9 @@
 //! own filesystem view) — NOT a kernel sandbox, and does not claim to be. It
 //! closes the "looks innocent, wipes the repo" gap regex structurally cannot.
 
-use super::blast_paths::protected_hit;
+use super::blast_reach::{matches_hidden_names, protected_target};
 use super::key_paths::command_mentions_signing_key;
-use super::write_targets::{write_targets, Target};
+use super::write_targets::write_targets;
 use serde::Deserialize;
 use std::io::Read;
 use std::path::Path;
@@ -124,8 +124,8 @@ pub fn cmd_blast_radius() -> i32 {
 
     let Ok(targets) = write_targets(&command) else {
         return deny_json(
-            "Blocked: this command nests other commands too deeply for the blast-radius guard to \
-             follow. Run the inner commands on their own.",
+            "Blocked: this command nests other commands too deeply, or names too many paths, for \
+             the blast-radius guard to follow. Run it in smaller steps.",
         );
     };
     if targets.is_empty() {
@@ -135,11 +135,12 @@ pub fn cmd_blast_radius() -> i32 {
     let cap = walk_cap();
     let mut total_files = 0usize;
     let protected = protected_prefixes();
+    let dots = matches_hidden_names(&command);
 
     for target in &targets {
         // 1) Protected-path check — independent of file count. Touching the
         //    safety surface in bulk is blocked even for a single file.
-        if let Some(hit) = protected_target(target, &protected) {
+        if let Some(hit) = protected_target(target, &protected, dots, cap) {
             return deny_json(&format!(
                 "Blocked: command targets a protected path '{hit}'. Bulk write/delete operations \
                  are not allowed inside Yana AI's own safety surface (rules, hooks, gates, .git, \
@@ -171,20 +172,6 @@ pub fn cmd_blast_radius() -> i32 {
     }
 
     0
-}
-
-/// The protected path that `target` reaches, in any of its spellings. A relative path is also
-/// tried from the folder the hook runs in, where an earlier `cd` may have left the session.
-fn protected_target(target: &Target, protected: &[String]) -> Option<String> {
-    let here = std::env::current_dir().ok();
-    std::iter::once(&target.path)
-        .chain(&target.also)
-        .find_map(|path| {
-            protected_hit(path, protected).or_else(|| {
-                let full = here.as_ref()?.join(path);
-                protected_hit(&full.to_string_lossy(), protected)
-            })
-        })
 }
 
 /// Count real files under `raw` (expanding a trailing glob), bounded by `cap`.

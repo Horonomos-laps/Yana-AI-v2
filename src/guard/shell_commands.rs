@@ -14,6 +14,8 @@ pub struct Simple {
     pub words: Vec<String>,
     pub sinks: Vec<String>,
     pub dir: String,
+    /// Does it read what the command before it prints?
+    pub piped: bool,
 }
 
 /// Commands nested deeper than the guard follows. The caller must refuse.
@@ -99,7 +101,12 @@ impl Parser<'_> {
                     self.at += 1;
                     self.redirect_out()?;
                 }
-                ';' | '|' | '&' => {
+                '|' => {
+                    self.end_command()?;
+                    self.now.piped = !self.take_if('|');
+                    self.take_if('&');
+                }
+                ';' | '&' => {
                     self.end_command()?;
                 }
                 '(' => {
@@ -218,6 +225,8 @@ impl Parser<'_> {
         };
         let done = std::mem::replace(&mut self.now, next);
         if done.words.is_empty() && done.sinks.is_empty() {
+            // A line may end after `|`, and a subshell may start there.
+            self.now.piped = done.piped;
             return Ok(false);
         }
         let dir = done.dir.clone();
@@ -234,6 +243,14 @@ impl Parser<'_> {
             }
         } else if head == "eval" {
             parse(&arguments.join(" "), &dir, depth, self.out)?;
+        } else if head == "trap" {
+            // It runs its first argument later.
+            parse(
+                arguments.first().map_or("", String::as_str),
+                &dir,
+                depth,
+                self.out,
+            )?;
         } else if is_shell(&head) {
             if let Some(script) = shell_script(arguments) {
                 parse(script, &dir, depth, self.out)?;
