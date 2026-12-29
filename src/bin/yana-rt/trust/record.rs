@@ -1,10 +1,11 @@
 use super::{lease::LeaseStore, not_trusted, read_config, ConfigKind};
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use yana_guard::flock_v1;
 
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 struct Record {
@@ -152,13 +153,18 @@ fn write_private(file: &mut fs::File, text: &[u8]) -> std::io::Result<()> {
 
 fn revoke_leases(root: &Path, kind: ConfigKind) -> Result<()> {
     let store = LeaseStore::for_root(root);
-    let lease_error = |error| anyhow!("lease store: {error}");
-    let leases = store.list().map_err(lease_error)?;
-    for lease in leases
+    let leases = store
+        .list()
+        .map_err(|error| anyhow!("lease store: {error}"))?;
+    let mut matching = leases
         .iter()
         .filter(|lease| !lease.revoked && lease.capability == kind.lease_capability())
-    {
-        store.revoke(&lease.id).map_err(lease_error)?;
+        .peekable();
+    if matching.peek().is_some() {
+        flock_v1::prepare_locking(root).context("lease store")?;
+        for lease in matching {
+            store.revoke(&lease.id).context("lease store")?;
+        }
     }
     Ok(())
 }

@@ -57,7 +57,7 @@ pub(crate) fn status(json: bool, output: impl Write) -> anyhow::Result<()> {
         output,
         &removed,
         presence::environment_present,
-        presence::native_presence,
+        presence::native_lookup(),
     )
 }
 

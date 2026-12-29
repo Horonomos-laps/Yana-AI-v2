@@ -7,6 +7,7 @@
 //! builds the path at run time (a variable, a glob such as `signing-k*`) is not
 //! recognised.
 
+use super::same_name::{folded, folded_path};
 use crate::evidence::signing;
 use std::path::{Component, Path, PathBuf};
 
@@ -45,7 +46,7 @@ pub fn signing_key_path_hit(raw: &str) -> bool {
     }; // cannot resolve the cwd: refuse
     with_link_target(&resolved).iter().any(|cand| {
         dirs.iter()
-            .any(|dir| lowered(cand).starts_with(lowered(dir)))
+            .any(|dir| folded_path(cand).starts_with(folded_path(dir)))
     })
 }
 
@@ -60,10 +61,6 @@ fn with_link_target(path: &Path) -> Vec<PathBuf> {
         }
     }
     all
-}
-
-fn lowered(p: &Path) -> PathBuf {
-    PathBuf::from(p.to_string_lossy().to_lowercase())
 }
 
 /// Expand a leading `~`, `$HOME` or `$XDG_STATE_HOME` the way a shell would.
@@ -90,8 +87,8 @@ fn expand_env(raw: &str) -> PathBuf {
 /// whole path segment, or name `YANA_STATE_DIR`? `docs/state/yana-ai-notes.md`
 /// does not count.
 fn names_state_dir(raw: &str) -> bool {
-    let lower = raw.to_lowercase();
-    if lower.contains(&STATE_DIR_SPELLINGS[1].to_lowercase()) {
+    let lower = folded(raw);
+    if lower.contains(&folded(STATE_DIR_SPELLINGS[1])) {
         return true;
     }
     let spelling = STATE_DIR_SPELLINGS[0];
@@ -105,28 +102,43 @@ fn names_state_dir(raw: &str) -> bool {
 /// Does a whole shell command name a key file or the state directory? Plain
 /// mentions of the word (a commit message, a grep pattern) do not count.
 pub fn command_mentions_signing_key(command: &str) -> bool {
-    // Case-folded: macOS and Windows file systems ignore case.
-    let command = command.to_lowercase();
+    // As a file system that ignores case compares names.
+    let text = folded(command);
     let needles = COMMAND_NEEDLES.iter().chain(STATE_DIR_SPELLINGS.iter());
-    if needles
-        .into_iter()
-        .any(|n| command.contains(&n.to_lowercase()))
-    {
+    if needles.into_iter().any(|n| text.contains(&folded(n))) {
         return true;
     }
     state_dir_spellings()
         .iter()
-        .any(|dir| command.contains(&dir.to_string_lossy().to_lowercase()))
+        .any(|dir| text.contains(&folded(&dir.to_string_lossy())))
+        || words_reach_state_dir(command)
+}
+
+/// An accented letter is stored as one character or as two, so comparing text misses a state
+/// directory below such a folder. Each word with letters outside ASCII is looked up instead, as
+/// a whole and from where a path starts in it (`--in=/...`, `</...`).
+fn words_reach_state_dir(command: &str) -> bool {
+    if command.is_ascii() {
+        return false;
+    }
+    // An apostrophe in a here-document stops `split`; then the bare words must do.
+    let bare = |_| {
+        let words = command.split_whitespace();
+        words.map(|w| w.replace(['"', '\''], "")).collect()
+    };
+    let words: Vec<String> = shell_words::split(command).unwrap_or_else(bare);
+    words.iter().filter(|word| !word.is_ascii()).any(|word| {
+        let start = word.find(['/', '~', '$']).unwrap_or(0);
+        signing_key_path_hit(word) || signing_key_path_hit(&word[start..])
+    })
 }
 
 /// Does free text name a key file, literally or through a glob? Unlike
 /// `command_mentions_signing_key` this ignores the state directory, so prose
 /// that merely mentions it passes.
 pub fn command_names_key_file(text: &str) -> bool {
-    let text = text.to_lowercase();
-    COMMAND_NEEDLES
-        .iter()
-        .any(|n| text.contains(&n.to_lowercase()))
+    let text = folded(text);
+    COMMAND_NEEDLES.iter().any(|n| text.contains(&folded(n)))
 }
 
 /// Does a recursive search that starts at `raw` (empty means the current
@@ -142,7 +154,7 @@ pub fn search_root_reaches_key(raw: &str) -> bool {
     }; // cannot resolve the cwd: refuse
     with_link_target(&start).iter().any(|cand| {
         dirs.iter()
-            .any(|dir| lowered(dir).starts_with(lowered(cand)))
+            .any(|dir| folded_path(dir).starts_with(folded_path(cand)))
     })
 }
 
@@ -238,7 +250,7 @@ fn lexical_fold(p: &Path) -> PathBuf {
 
 fn is_key_file_name(raw: &str) -> bool {
     Path::new(raw).file_name().is_some_and(|name| {
-        let name = name.to_string_lossy().to_lowercase();
+        let name = folded(&name.to_string_lossy());
         KEY_FILES.iter().any(|k| name == *k) || name.starts_with(KEY_TEMP_PREFIX)
     })
 }
