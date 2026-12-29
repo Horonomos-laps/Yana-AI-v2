@@ -7,9 +7,12 @@ use yana_guard::provider_catalog::find_provider;
 
 use crate::inside_agent_command;
 use crate::removal_record::{self, RemovalRecord};
+pub(crate) use stored::stored_key;
 
 #[path = "key_store/models.rs"]
 pub(crate) mod models;
+#[path = "key_store/stored.rs"]
+mod stored;
 
 const OPT_OUT_ENV: &str = "YANA_NO_KEY_STORE";
 const ALREADY_STORED_EXIT: u8 = 3;

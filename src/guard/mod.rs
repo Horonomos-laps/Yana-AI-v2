@@ -29,7 +29,7 @@ mod blast_reach;
 mod destructive;
 mod entry_point_check;
 mod host;
-mod key_paths;
+pub(crate) mod key_paths;
 pub mod lock;
 mod mcp_targets;
 mod path_patterns;
