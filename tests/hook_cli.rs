@@ -4,6 +4,13 @@
 use std::io::Write;
 use std::process::{Command, Stdio};
 
+#[path = "hook_cli/shell_folders.rs"]
+mod shell_folders;
+#[path = "hook_cli/shell_unproven.rs"]
+mod shell_unproven;
+#[path = "hook_cli/shell_writes.rs"]
+mod shell_writes;
+
 const BLOCK: i32 = 2;
 const ALLOW: i32 = 0;
 
